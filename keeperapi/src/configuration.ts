@@ -152,6 +152,7 @@ export interface AuthUI3 {
     getPassword?(isAlternate: boolean): Promise<string | KeyWrapper>
     /** For opted-in logins, return true only after explicit user approval. */
     approveLowKdfIterations?(iterations: number): Promise<boolean>
+    getWebAuthnAssertion?(requestOptions: string): Promise<string>
     getSSOToken?(redirectUrl: string): Promise<Uint8Array>
     redirectCallback?(url: string): Promise<void>
     ssoLogin?(url: string): Promise<any>
@@ -180,10 +181,14 @@ export type DeviceApprovalChannel = {
 export type TwoFactorChannelData = {
     availablePushes?: TwoFactorPushType[]
     channel: Authentication.ITwoFactorChannelInfo
+    challenge?: string
     sendPush?: (type: TwoFactorPushType) => void
     sendCode: (code: string) => void
+    sendSecurityKeyAssertion?: () => Promise<void>
     setExpiration: (expiration: TwoFactorExpiration) => void
 }
+
+export type WebAuthnAssertionProvider = (requestOptions: string) => Promise<string>
 
 export type LoginError = {
     error: string
