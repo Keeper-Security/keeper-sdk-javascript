@@ -652,7 +652,14 @@ export class Auth {
                     logger.debug('Cloud SSO Connect login')
                     this.ssoLogoutUrl = loginResponse.url.replace('login', 'logout')
                     this.userType = UserType.cloudSso
-                    let payload = await this._endpoint.prepareSsoPayload(this.messageSessionUid)
+                    const detachedSsoLogin =
+                        !this.options.authUI3?.redirectCallback && !!this.options.authUI3?.detachedSsoLogin
+                    let payload = await this._endpoint.prepareSsoPayload(
+                        this.messageSessionUid,
+                        '',
+                        '',
+                        detachedSsoLogin
+                    )
                     let cloudSsoLoginUrl = loginResponse.url + '?payload=' + payload
                     if (this.options.authUI3?.redirectCallback) {
                         await this.options.authUI3.redirectCallback(cloudSsoLoginUrl)
@@ -1227,7 +1234,7 @@ export class Auth {
                         ch.channelType === TwoFactorChannelType.TWO_FA_CT_WEBAUTHN
                     ) {
                         tfachannelData.sendSecurityKeyAssertion = async () => {
-                            const provider = this.options.authUI3?.getWebAuthnAssertion
+                            const provider = this.options.authUI3?.getWebAuthnAssertion?.bind(this.options.authUI3)
                             if (!provider) {
                                 throw new Error('WebAuthn assertion provider is not configured')
                             }
@@ -1343,11 +1350,18 @@ export class Auth {
         useAlternate: boolean
     ): Promise<PreparedAuthHash> {
         // TODO test for account transfer and account recovery
+        // Same as Commander: prefer the "alternate" salt for alternate (SSO master password) login, else the first one.
         const selectedSalt = useAlternate
-            ? loginResponse.salt.find((s) => s.name === 'alternate')
+            ? (loginResponse.salt.find((s) => s.name?.toLowerCase() === 'alternate') ?? loginResponse.salt[0])
             : loginResponse.salt[0]
         if (!selectedSalt) {
-            const error = new InvalidKdfParametersError('Salt missing from API response')
+            const error = new InvalidKdfParametersError(
+                loginResponse.message ||
+                    (loginResponse.salt.length === 0
+                        ? 'Your account requires account recovery in order to use a Master Password authentication method. ' +
+                          'Account recovery (Forgot Password) is available in the Web Vault or Enterprise Console.'
+                        : 'Salt missing from API response')
+            )
             if (useAlternate) {
                 error.cause = Error('No alternate master password found')
             }
