@@ -34,7 +34,7 @@ import SsoCloudResponse = SsoCloud.SsoCloudResponse
 import { KeeperHttpResponse, RestCommand } from './commands'
 import { AllowedEcKeyIds, AllowedMlKemKeyIds, isAllowedEcKeyId, isAllowedMlKemKeyId } from './transmissionKeys'
 
-class ServerKeyChangedError extends Error {}
+const SELF_MANAGED_REDIRECT = 'Self-managed server returned region_redirect; a custom server public key is bound to one host'
 
 export type ExecuteRestOptions = {
     skipRegionRedirect?: boolean
@@ -140,6 +140,7 @@ export class KeeperEndpoint {
                 if (!(e instanceof Error)) throw e
                 let errorObj = JSON.parse(e.message)
                 if (errorObj.error === 'region_redirect') {
+                    if (this.options.serverPublicKey) throw new Error(SELF_MANAGED_REDIRECT)
                     this.options.host = errorObj.region_host
                     logger.debug(`Redirecting to ${this.options.host}`)
                 } else {
@@ -316,14 +317,16 @@ export class KeeperEndpoint {
                 return
             } catch {
                 const errorMessage = platform.bytesToString(response.data.slice(0, 1000))
+                let customKeyError: Error | undefined
                 try {
                     const errorObj: KeeperError = JSON.parse(errorMessage)
                     switch (errorObj.error) {
                         case 'key':
                             if (this.options.serverPublicKey) {
-                                throw new ServerKeyChangedError(
+                                customKeyError = new Error(
                                     `Server key changed (key_id ${errorObj.key_id}); rediscover the server public key and confirm the fingerprint`
                                 )
+                                break
                             }
                             let newEcKeyId: AllowedEcKeyIds
                             let newMlKemKeyId: AllowedMlKemKeyIds
@@ -358,6 +361,10 @@ export class KeeperEndpoint {
                             await this.updateTransmissionKey(newEcKeyId, newMlKemKeyId)
                             continue
                         case 'region_redirect':
+                            if (this.options.serverPublicKey) {
+                                customKeyError = new Error(SELF_MANAGED_REDIRECT)
+                                break
+                            }
                             if (options?.skipRegionRedirect) {
                                 throw new Error('region_redirect')
                             }
@@ -383,10 +390,8 @@ export class KeeperEndpoint {
                     if (this.options.onCommandFailure) {
                         this.options.onCommandFailure({ ...errorObj, ...{ path: message.path } })
                     }
-                } catch (e) {
-                    if (e instanceof ServerKeyChangedError) throw e
-                }
-                throw new Error(errorMessage)
+                } catch {}
+                throw customKeyError ?? new Error(errorMessage)
             }
         }
     }

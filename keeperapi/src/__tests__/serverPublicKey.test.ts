@@ -65,6 +65,8 @@ describe('self-managed server public key', () => {
         const request = Authentication.ApiRequest.decode(bytes)
         expect(request.publicKeyId).toBe(SMK_KEY_ID)
         expect(request.qrcMessageKey).toBeFalsy()
+        const ek = await endpoint.getTransmissionKey()
+        expect(Array.from(request.encryptedTransmissionKey)).toEqual(Array.from(ek.ecEncryptedKey))
         expect(request.encryptedTransmissionKey.length).toBeGreaterThan(0)
     })
 
@@ -78,6 +80,28 @@ describe('self-managed server public key', () => {
         expect(config.deviceConfig.transmissionKeyId).toBe(10)
     })
 
+    it('ignores a cloud key id such as 11 and does not follow it', async () => {
+        const endpoint = new KeeperEndpoint(config)
+        const post = jest
+            .spyOn(platform, 'post')
+            .mockResolvedValue(jsonResponse({ error: 'key', key_id: 11, message: 'key' }, 401))
+        await expect(endpoint.executeRest(loginMessage())).rejects.toThrow(/Server key changed/)
+        expect(post).toHaveBeenCalledTimes(1)
+        expect(config.deviceConfig.transmissionKeyId).toBe(10)
+    })
+
+    it('does not follow a region_redirect', async () => {
+        const endpoint = new KeeperEndpoint(config)
+        const post = jest
+            .spyOn(platform, 'post')
+            .mockResolvedValue(
+                jsonResponse({ error: 'region_redirect', region_host: 'other.example.com', message: 'r' }, 401)
+            )
+        await expect(endpoint.executeRest(loginMessage())).rejects.toThrow(/region_redirect/)
+        expect(post).toHaveBeenCalledTimes(1)
+        expect(config.host).toBe('smk.example.com')
+    })
+
     describe('discoverServerPublicKey', () => {
         const mockGet = (body: unknown, statusCode = 200) =>
             jest.spyOn(platform, 'get').mockResolvedValue(jsonResponse(body, statusCode))
@@ -86,7 +110,7 @@ describe('self-managed server public key', () => {
             const fp = await fingerprintOf(serverKey)
             const get = mockGet({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey), extra: 1 })
             const result = await discoverServerPublicKey('smk.example.com', fp)
-            expect(get.mock.calls[0][0]).toMatch(/^https:\/\/smk\.example\.com\/api\/rest\//)
+            expect(get.mock.calls[0][0]).toMatch(/^https:\/\/smk\.example\.com\/api\/rest\/[^/]*$/)
             expect(result.id).toBe(7)
             expect(Array.from(result.key)).toEqual(Array.from(serverKey))
             expect(result.fingerprint).toBe(fp)
@@ -107,6 +131,17 @@ describe('self-managed server public key', () => {
         it('rejects a fingerprint mismatch', async () => {
             mockGet({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey) })
             await expect(discoverServerPublicKey('smk.example.com', 'SHA256:wrong')).rejects.toThrow(/fingerprint/)
+        })
+
+        it('accepts standard base64 key input', async () => {
+            mockGet({ serverPublicKeyId: 7, serverPublicKey: platform.bytesToBase64(serverKey) })
+            const result = await discoverServerPublicKey('smk.example.com')
+            expect(Array.from(result.key)).toEqual(Array.from(serverKey))
+        })
+
+        it('rejects a missing key id', async () => {
+            mockGet({ serverPublicKey: webSafe64FromBytes(serverKey) })
+            await expect(discoverServerPublicKey('smk.example.com')).rejects.toThrow(/key id/)
         })
 
         it('rejects a non-200 response', async () => {
