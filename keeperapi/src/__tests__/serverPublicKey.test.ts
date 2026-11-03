@@ -1,0 +1,117 @@
+/**
+ * @jest-environment jsdom
+ */
+
+import { KeeperEndpoint, discoverServerPublicKey } from '../endpoint'
+import { platform, connectPlatform } from '../platform'
+import { browserPlatform } from '../browser/platform'
+import { ClientConfigurationInternal } from '../configuration'
+import { Authentication } from '../proto'
+import { startLoginMessage } from '../restMessages'
+import { KeeperHttpResponse } from '../commands'
+import { webSafe64FromBytes } from '../utils'
+
+const SMK_KEY_ID = 7
+
+async function fingerprintOf(key: Uint8Array): Promise<string> {
+    const digest = await platform.sha256(key)
+    return 'SHA256:' + platform.bytesToBase64(digest).replace(/=+$/, '')
+}
+
+const jsonResponse = (body: unknown, statusCode = 200): KeeperHttpResponse => ({
+    statusCode,
+    headers: new Headers(),
+    data: platform.stringToBytes(JSON.stringify(body)),
+})
+
+describe('self-managed server public key', () => {
+    let serverKey: Uint8Array
+    let config: ClientConfigurationInternal
+    const loginMessage = () =>
+        startLoginMessage({
+            clientVersion: '17.0.0',
+            username: 'test@example.com',
+            encryptedDeviceToken: new Uint8Array([1, 2, 3]),
+            loginType: Authentication.LoginType.NORMAL,
+        })
+
+    beforeAll(async () => {
+        connectPlatform(browserPlatform)
+        serverKey = (await platform.generateECKeyPair()).publicKey
+    })
+
+    beforeEach(async () => {
+        const device = await platform.generateECKeyPair()
+        config = {
+            host: 'smk.example.com',
+            deviceConfig: {
+                deviceToken: new Uint8Array([1, 2, 3]),
+                privateKey: device.privateKey,
+                publicKey: device.publicKey,
+                transmissionKeyId: 10,
+                mlKemPublicKeyId: 136,
+            },
+            clientVersion: 'ec17.6.0',
+            useHpkeForTransmissionKey: true,
+            serverPublicKey: { id: SMK_KEY_ID, key: serverKey },
+        }
+    })
+
+    afterEach(() => jest.restoreAllMocks())
+
+    it('encrypts with the custom key id 7 and does not use ML-KEM', async () => {
+        const endpoint = new KeeperEndpoint(config)
+        const bytes = await endpoint.prepareRequest({ a: 1 })
+        const request = Authentication.ApiRequest.decode(bytes)
+        expect(request.publicKeyId).toBe(SMK_KEY_ID)
+        expect(request.qrcMessageKey).toBeFalsy()
+        expect(request.encryptedTransmissionKey.length).toBeGreaterThan(0)
+    })
+
+    it('does not fall back to a cloud key on a key_id error', async () => {
+        const endpoint = new KeeperEndpoint(config)
+        const post = jest
+            .spyOn(platform, 'post')
+            .mockResolvedValue(jsonResponse({ error: 'key', key_id: -1, message: 'key' }, 401))
+        await expect(endpoint.executeRest(loginMessage())).rejects.toThrow(/Server key changed/)
+        expect(post).toHaveBeenCalledTimes(1)
+        expect(config.deviceConfig.transmissionKeyId).toBe(10)
+    })
+
+    describe('discoverServerPublicKey', () => {
+        const mockGet = (body: unknown, statusCode = 200) =>
+            jest.spyOn(platform, 'get').mockResolvedValue(jsonResponse(body, statusCode))
+
+        it('returns the key and fingerprint', async () => {
+            const fp = await fingerprintOf(serverKey)
+            const get = mockGet({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey), extra: 1 })
+            const result = await discoverServerPublicKey('smk.example.com', fp)
+            expect(get.mock.calls[0][0]).toMatch(/^https:\/\/smk\.example\.com\/api\/rest\//)
+            expect(result.id).toBe(7)
+            expect(Array.from(result.key)).toEqual(Array.from(serverKey))
+            expect(result.fingerprint).toBe(fp)
+        })
+
+        it('rejects a key that is not 65 bytes', async () => {
+            mockGet({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey.slice(0, 64)) })
+            await expect(discoverServerPublicKey('smk.example.com')).rejects.toThrow(/65/)
+        })
+
+        it('rejects a key that does not start with 0x04', async () => {
+            const bad = serverKey.slice()
+            bad[0] = 0x02
+            mockGet({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(bad) })
+            await expect(discoverServerPublicKey('smk.example.com')).rejects.toThrow(/0x04/)
+        })
+
+        it('rejects a fingerprint mismatch', async () => {
+            mockGet({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey) })
+            await expect(discoverServerPublicKey('smk.example.com', 'SHA256:wrong')).rejects.toThrow(/fingerprint/)
+        })
+
+        it('rejects a non-200 response', async () => {
+            mockGet({}, 404)
+            await expect(discoverServerPublicKey('smk.example.com')).rejects.toThrow(/404/)
+        })
+    })
+})

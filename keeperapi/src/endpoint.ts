@@ -23,7 +23,7 @@ import {
     registerDeviceInRegionMessage,
     updateDeviceMessage,
 } from './restMessages'
-import { ClientConfigurationInternal, TransmissionKey } from './configuration'
+import { ClientConfigurationInternal, ServerPublicKey, TransmissionKey } from './configuration'
 import ApiRequestPayload = Authentication.ApiRequestPayload
 import ApiRequest = Authentication.ApiRequest
 import IDeviceResponse = Authentication.IDeviceResponse
@@ -33,6 +33,8 @@ import WssConnectionRequest = Push.WssConnectionRequest
 import SsoCloudResponse = SsoCloud.SsoCloudResponse
 import { KeeperHttpResponse, RestCommand } from './commands'
 import { AllowedEcKeyIds, AllowedMlKemKeyIds, isAllowedEcKeyId, isAllowedMlKemKeyId } from './transmissionKeys'
+
+class ServerKeyChangedError extends Error {}
 
 export type ExecuteRestOptions = {
     skipRegionRedirect?: boolean
@@ -56,12 +58,29 @@ export class KeeperEndpoint {
         if (options.locale) {
             this.locale = options.locale
         }
-        if (options.useHpkeForTransmissionKey && options.deviceConfig.useHpkeTransmission !== false) {
+        if (
+            options.useHpkeForTransmissionKey &&
+            !options.serverPublicKey &&
+            options.deviceConfig.useHpkeTransmission !== false
+        ) {
             this.useHpkeForTransmissionKey = true
         }
     }
 
     async getTransmissionKey(): Promise<TransmissionKey> {
+        const custom = this.options.serverPublicKey
+        if (custom) {
+            if (!this._transmissionKey) {
+                const key = platform.getRandomBytes(32)
+                this._transmissionKey = {
+                    ecKeyId: custom.id,
+                    key,
+                    ecEncryptedKey: await platform.publicEncryptEC(key, custom.key),
+                    mlKemKeyId: 0, // unused: no ML-KEM for a custom key
+                }
+            }
+            return this._transmissionKey
+        }
         const DEFAULT_PROD_EC_KEY_ID = 10
         const DEFAULT_PROD_ML_KEM_KEY_ID = 136
         const deviceConfigTransmissionKeyId = this.options.deviceConfig.transmissionKeyId || DEFAULT_PROD_EC_KEY_ID
@@ -301,6 +320,11 @@ export class KeeperEndpoint {
                     const errorObj: KeeperError = JSON.parse(errorMessage)
                     switch (errorObj.error) {
                         case 'key':
+                            if (this.options.serverPublicKey) {
+                                throw new ServerKeyChangedError(
+                                    `Server key changed (key_id ${errorObj.key_id}); rediscover the server public key and confirm the fingerprint`
+                                )
+                            }
                             let newEcKeyId: AllowedEcKeyIds
                             let newMlKemKeyId: AllowedMlKemKeyIds
                             let disableHpke = false
@@ -359,7 +383,9 @@ export class KeeperEndpoint {
                     if (this.options.onCommandFailure) {
                         this.options.onCommandFailure({ ...errorObj, ...{ path: message.path } })
                     }
-                } catch {}
+                } catch (e) {
+                    if (e instanceof ServerKeyChangedError) throw e
+                }
                 throw new Error(errorMessage)
             }
         }
@@ -589,6 +615,32 @@ export async function prepareApiRequest({
 export async function decryptCloudSsoResponse(cloudResponseToken: string, key: Uint8Array): Promise<SsoCloudResponse> {
     const decryptedData = await platform.aesGcmDecrypt(normal64Bytes(cloudResponseToken), key)
     return SsoCloudResponse.decode(decryptedData)
+}
+
+/**
+ * Fetches the transmission public key of a self-managed server (unauthenticated).
+ * Throws if the key is malformed or `expectedFingerprint` does not match.
+ * The caller must store the key and confirm the fingerprint with the user.
+ */
+export async function discoverServerPublicKey(host: string, expectedFingerprint?: string): Promise<ServerPublicKey> {
+    const url = getKeeperUrl(host, 'server_public_key')
+    const response = await platform.get(url, {})
+    if (response.statusCode !== 200) {
+        throw new Error(`Server public key request failed: HTTP ${response.statusCode}`)
+    }
+    const body = JSON.parse(platform.bytesToString(response.data))
+    const key = normal64Bytes(String(body.serverPublicKey))
+    if (typeof body.serverPublicKeyId !== 'number') {
+        throw new Error('Server public key response has no key id')
+    }
+    if (key.length !== 65 || key[0] !== 0x04) {
+        throw new Error('Server public key must be 65 bytes and start with 0x04')
+    }
+    const fingerprint = 'SHA256:' + platform.bytesToBase64(await platform.sha256(key)).replace(/=+$/, '')
+    if (expectedFingerprint && expectedFingerprint !== fingerprint) {
+        throw new Error(`Server public key fingerprint mismatch: expected ${expectedFingerprint}, got ${fingerprint}`)
+    }
+    return { id: body.serverPublicKeyId, key, fingerprint }
 }
 
 export enum KeeperEnvironment {

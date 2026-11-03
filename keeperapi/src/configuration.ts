@@ -31,6 +31,15 @@ export interface ClientConfiguration {
     // (`wss://connect.<host>/api/user/client`) once a session token is available,
     // in addition to the KeeperApp push socket. See `Auth.connectToRouter`.
     connectToRouter?: boolean
+    // Transmission public key of a self-managed server. When set, the SDK encrypts with this
+    // EC key, skips the cloud key table and ML-KEM, and never switches to a cloud key.
+    // Get it with `discoverServerPublicKey`.
+    serverPublicKey?: ServerPublicKey
+}
+export interface ServerPublicKey {
+    id: number
+    key: Uint8Array // 65-byte uncompressed P-256 point
+    fingerprint?: string // "SHA256:" + unpadded base64 of SHA-256 over `key`
 }
 export interface ClientConfigurationInternal extends ClientConfiguration {
     deviceConfig: DeviceConfig // v15+ device config
