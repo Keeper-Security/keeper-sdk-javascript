@@ -259,7 +259,7 @@ export class Auth {
     }
 
     async connect() {
-        const url = getKeeperPushSocketUrl(this.options.host)
+        const url = getKeeperPushSocketUrl(this.options.host, !!this.options.serverPublicKey)
         const getConnectionRequest = (messageSessionUid) => this.endpoint.getPushConnectionRequest(messageSessionUid)
 
         this.socket = await createAsyncSocket(url, this.messageSessionUid, getConnectionRequest)

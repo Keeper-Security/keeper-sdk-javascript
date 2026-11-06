@@ -33,7 +33,9 @@ export function getKeeperRouterUrl(host: KeeperHost, forPath: string) {
     }
 }
 
-export function getKeeperPushSocketUrl(host: KeeperHost) {
+// A self-managed server serves the push socket on its own host. It has no push.services subdomain.
+export function getKeeperPushSocketUrl(host: KeeperHost, selfManaged = false) {
+    if (selfManaged) return `wss://${host}/wss_open_connection`
     switch (host) {
         case 'govcloud.keepersecurity.us':
             return `wss://push.services.keepersecurity.us/wss_open_connection`
