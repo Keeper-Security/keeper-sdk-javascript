@@ -34,7 +34,34 @@ import SsoCloudResponse = SsoCloud.SsoCloudResponse
 import { KeeperHttpResponse, RestCommand } from './commands'
 import { AllowedEcKeyIds, AllowedMlKemKeyIds, isAllowedEcKeyId, isAllowedMlKemKeyId } from './transmissionKeys'
 
-const SELF_MANAGED_REDIRECT = 'Self-managed server returned region_redirect; a custom server public key is bound to one host'
+export type SelfManagedErrorCode =
+    | 'server_redirect_refused'
+    | 'server_key_changed'
+    | 'server_unreachable'
+    | 'server_key_invalid'
+    | 'fingerprint_mismatch'
+
+const SELF_MANAGED_TEXT: Record<SelfManagedErrorCode, (host?: string) => string> = {
+    server_redirect_refused: () =>
+        "Your organization's Keeper server asked this app to use another server. The app does not follow it. Contact your administrator.",
+    server_key_changed: () => 'The server key changed. Contact your administrator.',
+    server_unreachable: (host) => `Cannot connect to ${host}. Check your network, then try again.`,
+    server_key_invalid: () => 'The server sent a key that this app cannot use. Contact your administrator.',
+    fingerprint_mismatch: () =>
+        'The server key does not match the key that your administrator set. Contact your administrator.',
+}
+
+/** Error of a self-managed server. Callers match `code`, not the text. `detail` holds diagnostic data. */
+export class SelfManagedError extends Error {
+    constructor(
+        public readonly code: SelfManagedErrorCode,
+        public readonly detail?: Record<string, unknown>,
+        host?: string
+    ) {
+        super(SELF_MANAGED_TEXT[code](host))
+        this.name = 'SelfManagedError'
+    }
+}
 
 export type ExecuteRestOptions = {
     skipRegionRedirect?: boolean
@@ -140,7 +167,7 @@ export class KeeperEndpoint {
                 if (!(e instanceof Error)) throw e
                 let errorObj = JSON.parse(e.message)
                 if (errorObj.error === 'region_redirect') {
-                    if (this.options.serverPublicKey) throw new Error(SELF_MANAGED_REDIRECT)
+                    if (this.options.serverPublicKey) throw new SelfManagedError('server_redirect_refused')
                     this.options.host = errorObj.region_host
                     logger.debug(`Redirecting to ${this.options.host}`)
                 } else {
@@ -323,9 +350,7 @@ export class KeeperEndpoint {
                     switch (errorObj.error) {
                         case 'key':
                             if (this.options.serverPublicKey) {
-                                customKeyError = new Error(
-                                    `Server key changed (key_id ${errorObj.key_id}); rediscover the server public key and confirm the fingerprint`
-                                )
+                                customKeyError = new SelfManagedError('server_key_changed', { key_id: errorObj.key_id })
                                 break
                             }
                             let newEcKeyId: AllowedEcKeyIds
@@ -362,7 +387,7 @@ export class KeeperEndpoint {
                             continue
                         case 'region_redirect':
                             if (this.options.serverPublicKey) {
-                                customKeyError = new Error(SELF_MANAGED_REDIRECT)
+                                customKeyError = new SelfManagedError('server_redirect_refused')
                                 break
                             }
                             if (options?.skipRegionRedirect) {
@@ -631,19 +656,19 @@ export async function discoverServerPublicKey(host: string, expectedFingerprint?
     const url = getKeeperUrl(host, 'server_public_key')
     const response = await platform.get(url, {})
     if (response.statusCode !== 200) {
-        throw new Error(`Server public key request failed: HTTP ${response.statusCode}`)
+        throw new SelfManagedError('server_unreachable', { statusCode: response.statusCode }, host)
     }
     const body = JSON.parse(platform.bytesToString(response.data))
     const key = normal64Bytes(String(body.serverPublicKey))
     if (typeof body.serverPublicKeyId !== 'number') {
-        throw new Error('Server public key response has no key id')
+        throw new SelfManagedError('server_key_invalid', { reason: 'no key id' })
     }
     if (key.length !== 65 || key[0] !== 0x04) {
-        throw new Error('Server public key must be 65 bytes and start with 0x04')
+        throw new SelfManagedError('server_key_invalid', { reason: 'key must be 65 bytes and start with 0x04' })
     }
     const fingerprint = 'SHA256:' + platform.bytesToBase64(await platform.sha256(key)).replace(/=+$/, '')
     if (expectedFingerprint && expectedFingerprint !== fingerprint) {
-        throw new Error(`Server public key fingerprint mismatch: expected ${expectedFingerprint}, got ${fingerprint}`)
+        throw new SelfManagedError('fingerprint_mismatch', { expected: expectedFingerprint, actual: fingerprint })
     }
     return { id: body.serverPublicKeyId, key, fingerprint }
 }

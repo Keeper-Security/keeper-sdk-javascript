@@ -75,7 +75,10 @@ describe('self-managed server public key', () => {
         const post = jest
             .spyOn(platform, 'post')
             .mockResolvedValue(jsonResponse({ error: 'key', key_id: -1, message: 'key' }, 401))
-        await expect(endpoint.executeRest(loginMessage())).rejects.toThrow(/Server key changed/)
+        await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({
+            code: 'server_key_changed',
+            message: 'The server key changed. Contact your administrator.',
+        })
         expect(post).toHaveBeenCalledTimes(1)
         expect(config.deviceConfig.transmissionKeyId).toBe(10)
     })
@@ -85,7 +88,10 @@ describe('self-managed server public key', () => {
         const post = jest
             .spyOn(platform, 'post')
             .mockResolvedValue(jsonResponse({ error: 'key', key_id: 11, message: 'key' }, 401))
-        await expect(endpoint.executeRest(loginMessage())).rejects.toThrow(/Server key changed/)
+        await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({
+            code: 'server_key_changed',
+            message: 'The server key changed. Contact your administrator.',
+        })
         expect(post).toHaveBeenCalledTimes(1)
         expect(config.deviceConfig.transmissionKeyId).toBe(10)
     })
@@ -97,7 +103,11 @@ describe('self-managed server public key', () => {
             .mockResolvedValue(
                 jsonResponse({ error: 'region_redirect', region_host: 'other.example.com', message: 'r' }, 401)
             )
-        await expect(endpoint.executeRest(loginMessage())).rejects.toThrow(/region_redirect/)
+        await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({
+            code: 'server_redirect_refused',
+            message:
+                "Your organization's Keeper server asked this app to use another server. The app does not follow it. Contact your administrator.",
+        })
         expect(post).toHaveBeenCalledTimes(1)
         expect(config.host).toBe('smk.example.com')
     })
@@ -118,19 +128,30 @@ describe('self-managed server public key', () => {
 
         it('rejects a key that is not 65 bytes', async () => {
             mockGet({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey.slice(0, 64)) })
-            await expect(discoverServerPublicKey('smk.example.com')).rejects.toThrow(/65/)
+            await expect(discoverServerPublicKey('smk.example.com')).rejects.toMatchObject({
+                code: 'server_key_invalid',
+                message: 'The server sent a key that this app cannot use. Contact your administrator.',
+            })
         })
 
         it('rejects a key that does not start with 0x04', async () => {
             const bad = serverKey.slice()
             bad[0] = 0x02
             mockGet({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(bad) })
-            await expect(discoverServerPublicKey('smk.example.com')).rejects.toThrow(/0x04/)
+            await expect(discoverServerPublicKey('smk.example.com')).rejects.toMatchObject({
+                code: 'server_key_invalid',
+                message: 'The server sent a key that this app cannot use. Contact your administrator.',
+            })
         })
 
         it('rejects a fingerprint mismatch', async () => {
             mockGet({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey) })
-            await expect(discoverServerPublicKey('smk.example.com', 'SHA256:wrong')).rejects.toThrow(/fingerprint/)
+            await expect(discoverServerPublicKey('smk.example.com', 'SHA256:wrong')).rejects.toMatchObject({
+                code: 'fingerprint_mismatch',
+                message:
+                    'The server key does not match the key that your administrator set. Contact your administrator.',
+                detail: { expected: 'SHA256:wrong' },
+            })
         })
 
         it('accepts standard base64 key input', async () => {
@@ -141,12 +162,19 @@ describe('self-managed server public key', () => {
 
         it('rejects a missing key id', async () => {
             mockGet({ serverPublicKey: webSafe64FromBytes(serverKey) })
-            await expect(discoverServerPublicKey('smk.example.com')).rejects.toThrow(/key id/)
+            await expect(discoverServerPublicKey('smk.example.com')).rejects.toMatchObject({
+                code: 'server_key_invalid',
+                message: 'The server sent a key that this app cannot use. Contact your administrator.',
+            })
         })
 
         it('rejects a non-200 response', async () => {
             mockGet({}, 404)
-            await expect(discoverServerPublicKey('smk.example.com')).rejects.toThrow(/404/)
+            await expect(discoverServerPublicKey('smk.example.com')).rejects.toMatchObject({
+                code: 'server_unreachable',
+                message: 'Cannot connect to smk.example.com. Check your network, then try again.',
+                detail: { statusCode: 404 },
+            })
         })
     })
 })
