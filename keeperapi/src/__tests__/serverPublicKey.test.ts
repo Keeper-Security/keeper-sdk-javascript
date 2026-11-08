@@ -71,6 +71,7 @@ describe('self-managed server public key', () => {
     })
 
     it('does not fall back to a cloud key on a key_id error', async () => {
+        config.serverPublicKey = { id: SMK_KEY_ID, key: serverKey, fingerprint: await fingerprintOf(serverKey) }
         const endpoint = new KeeperEndpoint(config)
         const post = jest
             .spyOn(platform, 'post')
@@ -84,6 +85,7 @@ describe('self-managed server public key', () => {
     })
 
     it('ignores a cloud key id such as 11 and does not follow it', async () => {
+        config.serverPublicKey = { id: SMK_KEY_ID, key: serverKey, fingerprint: await fingerprintOf(serverKey) }
         const endpoint = new KeeperEndpoint(config)
         const post = jest
             .spyOn(platform, 'post')
@@ -94,6 +96,31 @@ describe('self-managed server public key', () => {
         })
         expect(post).toHaveBeenCalledTimes(1)
         expect(config.deviceConfig.transmissionKeyId).toBe(10)
+    })
+
+    it('refetches the server key once on a key error without an admin fingerprint', async () => {
+        const endpoint = new KeeperEndpoint(config)
+        const newKey = (await platform.generateECKeyPair()).publicKey
+        const get = jest
+            .spyOn(platform, 'get')
+            .mockResolvedValue(jsonResponse({ serverPublicKeyId: 8, serverPublicKey: webSafe64FromBytes(newKey) }))
+        const post = jest
+            .spyOn(platform, 'post')
+            .mockResolvedValue(jsonResponse({ error: 'key', key_id: 8, message: 'key' }, 401))
+        await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({ code: 'server_key_changed' })
+        expect(get).toHaveBeenCalledTimes(1)
+        expect(post).toHaveBeenCalledTimes(2)
+        expect(Authentication.ApiRequest.decode(post.mock.calls[1][1] as Uint8Array).publicKeyId).toBe(8)
+        expect(config.serverPublicKey?.id).toBe(8)
+    })
+
+    it('does not refetch when the admin set a fingerprint', async () => {
+        config.serverPublicKey = { id: SMK_KEY_ID, key: serverKey, fingerprint: await fingerprintOf(serverKey) }
+        const endpoint = new KeeperEndpoint(config)
+        const get = jest.spyOn(platform, 'get')
+        jest.spyOn(platform, 'post').mockResolvedValue(jsonResponse({ error: 'key', key_id: 8, message: 'key' }, 401))
+        await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({ code: 'server_key_changed' })
+        expect(get).not.toHaveBeenCalled()
     })
 
     it('does not follow a region_redirect', async () => {

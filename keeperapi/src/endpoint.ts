@@ -301,6 +301,7 @@ export class KeeperEndpoint {
         options?: ExecuteRestOptions
     ): Promise<TOut | void> {
         this._transmissionKey = await this.getTransmissionKey()
+        let serverKeyRefetched = false
         while (true) {
             const payload = 'toBytes' in message ? message.toBytes() : new Uint8Array()
             const apiVersion = message.apiVersion || 0
@@ -350,6 +351,16 @@ export class KeeperEndpoint {
                     switch (errorObj.error) {
                         case 'key':
                             if (this.options.serverPublicKey) {
+                                // Without an admin fingerprint the key is not pinned: refetch it once.
+                                if (!this.options.serverPublicKey.fingerprint && !serverKeyRefetched) {
+                                    serverKeyRefetched = true
+                                    try {
+                                        this.options.serverPublicKey = await discoverServerPublicKey(this.options.host)
+                                        this._transmissionKey = undefined
+                                        this._transmissionKey = await this.getTransmissionKey()
+                                        continue
+                                    } catch {}
+                                }
                                 customKeyError = new SelfManagedError('server_key_changed', { key_id: errorObj.key_id })
                                 break
                             }
