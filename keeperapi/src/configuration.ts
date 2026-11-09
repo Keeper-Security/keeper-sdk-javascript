@@ -28,8 +28,9 @@ export interface ClientConfiguration {
     salt?: Uint8Array
     useHpkeForTransmissionKey?: boolean
     // When true, the SDK also opens a WebSocket to the KRouter user socket
-    // (`wss://connect.<host>/api/user/client`) once a session token is available,
-    // in addition to the KeeperApp push socket. See `Auth.connectToRouter`.
+    // (`wss://<router host>/api/user/client`) once a session token is available,
+    // in addition to the KeeperApp push socket. A self-managed server uses its
+    // discovered `routerUrl` as the Router host. See `Auth.connectToRouter`.
     connectToRouter?: boolean
     // Transmission public key of a self-managed server. When set, the SDK encrypts with this
     // EC key, skips the cloud key table and ML-KEM, and never switches to a cloud key.
