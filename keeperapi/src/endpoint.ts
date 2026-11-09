@@ -6,6 +6,7 @@ import {
     generateTransmissionKey,
     generateHpkeTransmissionKey,
     getKeeperRouterUrl,
+    parseRouterUrl,
     getKeeperUrl,
     isTwoFactorResultCode,
     normal64Bytes,
@@ -256,7 +257,12 @@ export class KeeperEndpoint {
             TransmissionKey: platform.bytesToBase64(transmissionKey.ecEncryptedKey),
             Authorization: `KeeperUser ${platform.bytesToBase64(encryptedSessionToken)}`,
         }
-        const url = getKeeperRouterUrl(this.options.host, message.path)
+        const url = getKeeperRouterUrl(
+            this.options.host,
+            message.path,
+            !!this.options.serverPublicKey,
+            this.options.serverPublicKey?.routerUrl
+        )
         const requestId = url.substring(url.lastIndexOf('/') + 1)
         if (isLevelEnabled('debug')) {
             logger.debug(...formatProto(`→ ${url}`, (message as { data?: unknown }).data))
@@ -503,7 +509,12 @@ export class KeeperEndpoint {
         const encryptedSessionToken = await platform.aesGcmEncrypt(sessionTokenBytes, transmissionKey.key)
         const authorization = `KeeperUser ${webSafe64FromBytes(encryptedSessionToken)}`
         const transmissionKeyParam = webSafe64FromBytes(transmissionKey.ecEncryptedKey)
-        const httpUrl = getKeeperRouterUrl(this.options.host, 'api/user/client')
+        const httpUrl = getKeeperRouterUrl(
+            this.options.host,
+            'api/user/client',
+            !!this.options.serverPublicKey,
+            this.options.serverPublicKey?.routerUrl
+        )
         const wssUrl = httpUrl.replace(/^http/, 'ws')
         return (
             `${wssUrl}?Authorization=${encodeURIComponent(authorization)}` +
@@ -681,7 +692,10 @@ export async function discoverServerPublicKey(host: string, expectedFingerprint?
     if (expectedFingerprint && expectedFingerprint !== fingerprint) {
         throw new SelfManagedError('fingerprint_mismatch', { expected: expectedFingerprint, actual: fingerprint })
     }
-    return { id: body.serverPublicKeyId, key, fingerprint }
+    // routerUrl is optional and has TLS protection only. An invalid value is ignored.
+    const routerUrl = parseRouterUrl(body.routerUrl)
+    if (body.routerUrl !== undefined && !routerUrl) logger.warn('Ignoring invalid routerUrl in the server key reply')
+    return { id: body.serverPublicKeyId, key, fingerprint, ...(routerUrl && { routerUrl }) }
 }
 
 export enum KeeperEnvironment {

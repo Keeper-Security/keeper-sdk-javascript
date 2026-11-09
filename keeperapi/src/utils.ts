@@ -24,7 +24,26 @@ export function getKeeperUrl(host: KeeperHost, forPath: string) {
     return `https://${host}/${basePath}${forPath}`
 }
 
-export function getKeeperRouterUrl(host: KeeperHost, forPath: string) {
+/**
+ * Returns the validated Router origin (`https://<host>[:port]`) or undefined.
+ * A value with another scheme, credentials, path, query or fragment is not valid.
+ */
+export function parseRouterUrl(value: unknown): string | undefined {
+    if (typeof value !== 'string' || !/^https:\/\/[^/?#@\s]+$/.test(value)) return undefined
+    try {
+        const url = new URL(value)
+        return url.protocol === 'https:' && url.hostname ? value : undefined
+    } catch {
+        return undefined
+    }
+}
+
+// A self-managed server has no connect.<host>. Its Router address is the discovered `routerUrl`.
+export function getKeeperRouterUrl(host: KeeperHost, forPath: string, selfManaged = false, routerUrl?: string) {
+    if (selfManaged) {
+        if (!routerUrl) throw new Error('Router is not available on this server.')
+        return `${routerUrl}/${forPath}`
+    }
     switch (host) {
         case 'govcloud.keepersecurity.us':
             return `https://connect.keepersecurity.us/${forPath}`
