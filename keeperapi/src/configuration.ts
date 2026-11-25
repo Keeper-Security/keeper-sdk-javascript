@@ -42,6 +42,7 @@ export interface ServerPublicKey {
     key: Uint8Array // 65-byte uncompressed P-256 point
     fingerprint?: string // "SHA256:" + unpadded base64 of SHA-256 over `key`
     routerUrl?: string // Router origin of a self-managed server. Missing means no Router.
+    features?: Record<string, boolean> // Feature flags of a self-managed server. Missing means unknown.
 }
 export interface ClientConfigurationInternal extends ClientConfiguration {
     deviceConfig: DeviceConfig // v15+ device config

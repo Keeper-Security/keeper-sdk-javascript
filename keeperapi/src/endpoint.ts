@@ -695,7 +695,14 @@ export async function discoverServerPublicKey(host: string, expectedFingerprint?
     // routerUrl is optional and has TLS protection only. An invalid value is ignored.
     const routerUrl = parseRouterUrl(body.routerUrl)
     if (body.routerUrl !== undefined && !routerUrl) logger.warn('Ignoring invalid routerUrl in the server key reply')
-    return { id: body.serverPublicKeyId, key, fingerprint, ...(routerUrl && { routerUrl }) }
+    const features = parseServerFeatures(body.features)
+    return { id: body.serverPublicKeyId, key, fingerprint, ...(routerUrl && { routerUrl }), ...(features && { features }) }
+}
+
+// Keeps the boolean entries of a plain object. Returns undefined for any other value.
+function parseServerFeatures(value: unknown): Record<string, boolean> | undefined {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+    return Object.fromEntries(Object.entries(value).filter(([, v]) => typeof v === 'boolean'))
 }
 
 export enum KeeperEnvironment {

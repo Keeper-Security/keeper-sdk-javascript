@@ -64,3 +64,31 @@ describe('discoverServerPublicKey routerUrl', () => {
         expect((await discover({})).routerUrl).toBeUndefined()
     })
 })
+
+describe('discoverServerPublicKey features', () => {
+    beforeAll(() => connectPlatform(browserPlatform))
+    const discover = async (extra: object) => {
+        const key = (await platform.generateECKeyPair()).publicKey
+        jest.spyOn(platform, 'get').mockResolvedValue({
+            statusCode: 200,
+            headers: new Headers(),
+            data: platform.stringToBytes(
+                JSON.stringify({ serverPublicKey: platform.bytesToBase64(key), serverPublicKeyId: 7, ...extra })
+            ),
+        } as any)
+        return discoverServerPublicKey('smk.example.com')
+    }
+    it('returns the features object of booleans', async () => {
+        expect((await discover({ features: { breachWatchLocal: false } })).features).toEqual({ breachWatchLocal: false })
+    })
+    it('drops a feature that is not a boolean', async () => {
+        expect((await discover({ features: { a: true, b: 'yes', c: 1 } })).features).toEqual({ a: true })
+    })
+    it.each([[null], ['x'], [[true]], [42]])('has no features for %p', async (features) => {
+        expect((await discover({ features })).features).toBeUndefined()
+    })
+    it('has no features when absent', async () => {
+        expect((await discover({})).features).toBeUndefined()
+    })
+})
+
