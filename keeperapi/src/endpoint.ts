@@ -59,7 +59,11 @@ export class SelfManagedError extends Error {
         public readonly detail?: Record<string, unknown>,
         host?: string
     ) {
-        super(SELF_MANAGED_TEXT[code](host))
+        super(
+            code === 'server_key_changed' && typeof detail?.fingerprint === 'string'
+                ? `The server key changed. Confirm the new fingerprint: ${detail.fingerprint}`
+                : SELF_MANAGED_TEXT[code](host)
+        )
         this.name = 'SelfManagedError'
     }
 }
@@ -357,14 +361,29 @@ export class KeeperEndpoint {
                     switch (errorObj.error) {
                         case 'key':
                             if (this.options.serverPublicKey) {
-                                // Without an admin fingerprint the key is not pinned: refetch it once.
-                                if (!this.options.serverPublicKey.fingerprint && !serverKeyRefetched) {
+                                // Refetch the key once. Without a pinned fingerprint the key is adopted and the request is retried.
+                                if (!serverKeyRefetched) {
                                     serverKeyRefetched = true
                                     try {
-                                        this.options.serverPublicKey = await discoverServerPublicKey(this.options.host)
-                                        this._transmissionKey = undefined
-                                        this._transmissionKey = await this.getTransmissionKey()
-                                        continue
+                                        const found = await discoverServerPublicKey(this.options.host)
+                                        if (!this.options.serverPublicKey.fingerprint) {
+                                            this.options.serverPublicKey = found
+                                            this._transmissionKey = undefined
+                                            this._transmissionKey = await this.getTransmissionKey()
+                                            continue
+                                        }
+                                        // A pinned key is never replaced here. The caller shows the new fingerprint and confirms it.
+                                        if (
+                                            found.id !== this.options.serverPublicKey.id ||
+                                            found.fingerprint !== this.options.serverPublicKey.fingerprint
+                                        ) {
+                                            customKeyError = new SelfManagedError('server_key_changed', {
+                                                key_id: errorObj.key_id,
+                                                keyId: found.id,
+                                                fingerprint: found.fingerprint,
+                                            })
+                                            break
+                                        }
                                     } catch {}
                                 }
                                 customKeyError = new SelfManagedError('server_key_changed', { key_id: errorObj.key_id })
