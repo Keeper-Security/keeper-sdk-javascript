@@ -449,7 +449,12 @@ export class KeeperEndpoint {
                         }
                     }
                     if (this.options.onCommandFailure) {
-                        this.options.onCommandFailure({ ...errorObj, ...{ path: message.path } })
+                        // A self-managed key error reports its own text, not the raw server body ("key").
+                        this.options.onCommandFailure({
+                            ...errorObj,
+                            ...(customKeyError ? { message: customKeyError.message } : {}),
+                            ...{ path: message.path },
+                        })
                     }
                 } catch {}
                 throw customKeyError ?? new Error(errorMessage)

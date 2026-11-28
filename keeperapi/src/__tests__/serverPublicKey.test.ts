@@ -146,6 +146,20 @@ describe('self-managed server public key', () => {
             expect(config.serverPublicKey).toMatchObject({ id: SMK_KEY_ID, fingerprint: pinned })
         })
 
+        it('reports the new fingerprint text to onCommandFailure, not the raw key error', async () => {
+            const newKey = (await platform.generateECKeyPair()).publicKey
+            const newFingerprint = await fingerprintOf(newKey)
+            discovery(SMK_KEY_ID, newKey)
+            jest.spyOn(platform, 'post').mockResolvedValue(jsonResponse(KEY_ERROR, 401))
+            const onCommandFailure = jest.fn()
+            const endpoint = new KeeperEndpoint({ ...config, onCommandFailure })
+            await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({ code: 'server_key_changed' })
+            expect(onCommandFailure).toHaveBeenCalledTimes(1)
+            expect(onCommandFailure.mock.calls[0][0].message).toBe(
+                `The server key changed. Confirm the new fingerprint: ${newFingerprint}`
+            )
+        })
+
         it('reports a new key id and does not adopt it', async () => {
             const newKey = (await platform.generateECKeyPair()).publicKey
             const get = discovery(8, newKey)
