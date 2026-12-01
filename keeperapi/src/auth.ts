@@ -866,6 +866,7 @@ export class Auth {
                                 validateDeviceVerificationCodeMessage({
                                     verificationCode: code,
                                     username: username,
+                                    encryptedDeviceToken: deviceConfig.deviceToken,
                                 })
                             )
                             resumeWithToken(loginToken)
