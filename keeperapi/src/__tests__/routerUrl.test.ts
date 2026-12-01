@@ -29,7 +29,9 @@ describe('parseRouterUrl', () => {
 describe('getKeeperRouterUrl', () => {
     it('keeps the cloud URL', () => {
         expect(getKeeperRouterUrl('keepersecurity.com', 'api/x')).toBe('https://connect.keepersecurity.com/api/x')
-        expect(getKeeperRouterUrl('govcloud.keepersecurity.us', 'api/x')).toBe('https://connect.keepersecurity.us/api/x')
+        expect(getKeeperRouterUrl('govcloud.keepersecurity.us', 'api/x')).toBe(
+            'https://connect.keepersecurity.us/api/x'
+        )
     })
     it('uses routerUrl for a self-managed host', () => {
         expect(getKeeperRouterUrl('10.0.0.99', 'api/x', true, 'https://r.example.com:8443')).toBe(
@@ -79,7 +81,9 @@ describe('discoverServerPublicKey features', () => {
         return discoverServerPublicKey('smk.example.com')
     }
     it('returns the features object of booleans', async () => {
-        expect((await discover({ features: { breachWatchLocal: false } })).features).toEqual({ breachWatchLocal: false })
+        expect((await discover({ features: { breachWatchLocal: false } })).features).toEqual({
+            breachWatchLocal: false,
+        })
     })
     it('drops a feature that is not a boolean', async () => {
         expect((await discover({ features: { a: true, b: 'yes', c: 1 } })).features).toEqual({ a: true })
@@ -91,4 +95,3 @@ describe('discoverServerPublicKey features', () => {
         expect((await discover({})).features).toBeUndefined()
     })
 })
-

@@ -734,7 +734,13 @@ export async function discoverServerPublicKey(host: string, expectedFingerprint?
     const routerUrl = parseRouterUrl(body.routerUrl)
     if (body.routerUrl !== undefined && !routerUrl) logger.warn('Ignoring invalid routerUrl in the server key reply')
     const features = parseServerFeatures(body.features)
-    return { id: body.serverPublicKeyId, key, fingerprint, ...(routerUrl && { routerUrl }), ...(features && { features }) }
+    return {
+        id: body.serverPublicKeyId,
+        key,
+        fingerprint,
+        ...(routerUrl && { routerUrl }),
+        ...(features && { features }),
+    }
 }
 
 // Keeps the boolean entries of a plain object. Returns undefined for any other value.

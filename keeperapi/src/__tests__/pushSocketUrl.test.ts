@@ -2,7 +2,9 @@ import { getKeeperPushSocketUrl } from '../utils'
 
 describe('getKeeperPushSocketUrl', () => {
     it('uses the push.services subdomain for a cloud host', () => {
-        expect(getKeeperPushSocketUrl('keepersecurity.com')).toBe('wss://push.services.keepersecurity.com/wss_open_connection')
+        expect(getKeeperPushSocketUrl('keepersecurity.com')).toBe(
+            'wss://push.services.keepersecurity.com/wss_open_connection'
+        )
     })
 
     it('uses the GovCloud push host for the GovCloud host', () => {
