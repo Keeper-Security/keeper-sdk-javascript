@@ -283,3 +283,97 @@ describe.each([
         }
     }
 })
+
+describe('account key import into the platform cache', () => {
+    let auth: Auth
+    let importKey: jest.SpyInstance
+    let importKeyEC: jest.SpyInstance
+    let importKeyRSA: jest.SpyInstance
+    const dataKey = new Uint8Array(32).fill(1)
+    const privateKey = new Uint8Array([2])
+    const eccPrivateKey = new Uint8Array([3])
+    const eccPublicKey = new Uint8Array([4])
+
+    beforeEach(() => {
+        connectPlatform(nodePlatform)
+        auth = new Auth({
+            host: KeeperEnvironment.DEV,
+            deviceConfig: { deviceToken: new Uint8Array([1]) },
+        })
+        Object.assign(auth, { socket: { getIsConnected: () => true, registerLogin: jest.fn(), onOpen: jest.fn() } })
+        importKey = jest.spyOn(platform, 'importKey').mockResolvedValue(undefined)
+        importKeyEC = jest.spyOn(platform, 'importKeyEC').mockResolvedValue(undefined)
+        importKeyRSA = jest.spyOn(platform, 'importKeyRSA').mockResolvedValue(undefined)
+    })
+
+    afterEach(() => {
+        jest.restoreAllMocks()
+    })
+
+    function resumeWith(keys: object) {
+        auth.options.sessionStorage = {
+            getSessionParameters: jest.fn().mockResolvedValue({ sessionToken: 'AQ', ...keys }),
+            saveSessionParameters: jest.fn(),
+        } as any
+        return auth.continueSession()
+    }
+
+    it('continueSession imports all account keys', async () => {
+        await resumeWith({ dataKey, privateKey, eccPrivateKey, eccPublicKey })
+
+        expect(importKey).toHaveBeenCalledWith('data', dataKey, undefined, true)
+        expect(importKeyEC).toHaveBeenCalledWith('pk_ecc', eccPrivateKey, eccPublicKey, undefined, true)
+        expect(importKeyRSA).toHaveBeenCalledWith('pk_rsa', privateKey, undefined, true)
+    })
+
+    it('continueSession skips missing keys (pre-ECC and EC-only accounts)', async () => {
+        await resumeWith({ dataKey })
+
+        expect(importKey).toHaveBeenCalledWith('data', dataKey, undefined, true)
+        expect(importKeyEC).not.toHaveBeenCalled()
+        expect(importKeyRSA).not.toHaveBeenCalled()
+    })
+
+    it('continueSession still resumes when an import fails', async () => {
+        importKeyEC.mockRejectedValue(new Error('DataError'))
+        const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {})
+
+        await expect(resumeWith({ dataKey, eccPrivateKey, eccPublicKey })).resolves.toBeUndefined()
+
+        expect(auth.sessionToken).toBe('AQ')
+        expect(warn).toHaveBeenCalledTimes(1)
+    })
+
+    async function loginWithPassword() {
+        const password = wrapPassword('test-password')
+        jest.spyOn(auth, 'loadAccountSummary').mockResolvedValue(undefined)
+        return auth.loginSuccess(
+            new Authentication.LoginResponse({
+                encryptedSessionToken: new Uint8Array([1]),
+                encryptedDataKey: await createEncryptionParams(password, dataKey, 10000),
+                encryptedDataKeyType: Authentication.EncryptedDataKeyType.BY_PASSWORD,
+            }) as any,
+            password
+        )
+    }
+
+    it('loginSuccess imports the data key and skips keys the account does not have yet', async () => {
+        await loginWithPassword()
+
+        expect(importKey).toHaveBeenCalledTimes(1)
+        const [keyId, key] = importKey.mock.calls[0]
+        expect(keyId).toBe('data')
+        expect(Array.from(key)).toEqual(Array.from(dataKey))
+        expect(importKeyEC).not.toHaveBeenCalled()
+        expect(importKeyRSA).not.toHaveBeenCalled()
+    })
+
+    it('loginSuccess still succeeds when an import fails', async () => {
+        importKey.mockRejectedValue(new Error('DataError'))
+        const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {})
+
+        await expect(loginWithPassword()).resolves.toBeUndefined()
+
+        expect(warn).toHaveBeenCalledTimes(1)
+    })
+})
