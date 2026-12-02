@@ -1236,15 +1236,18 @@ export class Auth {
             )
         }
         const salt = { salt: selectedSalt.salt, iterations: selectedSalt.iterations }
-        const needsApproval =
+        const shouldUpgrade =
             this.options.enableLowKdfIterationUpgrade === true && salt.iterations < TARGET_LOGIN_KDF_ITERATIONS
-        if (needsApproval) {
+        const onLowKdfIterations = this.options.onLowKdfIterations
+        if (salt.iterations < TARGET_LOGIN_KDF_ITERATIONS && (onLowKdfIterations || shouldUpgrade)) {
             // Keep the accepted parameters independent of changes while the application awaits the user.
             salt.salt = new Uint8Array(salt.salt)
             const rejection = new LoginKdfPolicyError('kdf_iterations_approval_required')
             let approved: boolean | undefined
             try {
-                approved = await this.options.authUI3?.approveLowKdfIterations?.(salt.iterations)
+                approved = onLowKdfIterations
+                    ? await onLowKdfIterations(salt.iterations)
+                    : await this.options.authUI3?.approveLowKdfIterations?.(salt.iterations)
             } catch (error) {
                 rejection.cause = error instanceof Error ? error : undefined
                 throw rejection
@@ -1273,7 +1276,7 @@ export class Auth {
             )
         }
         const upgradeIterations =
-            needsApproval &&
+            shouldUpgrade &&
             !useAlternate &&
             this.userType === UserType.normal &&
             loginResp.encryptedDataKeyType !== Authentication.EncryptedDataKeyType.BY_ALTERNATE &&
