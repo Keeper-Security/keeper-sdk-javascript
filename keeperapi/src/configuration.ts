@@ -24,6 +24,8 @@ export interface ClientConfiguration {
     sessionStorage?: SessionStorage
     kvs?: KeyValueStorage
     useSessionResumption?: boolean
+    /** Decide whether login may continue when the server requests 10,000–999,999 PBKDF2 iterations. */
+    onLowKdfIterations?: (iterations: number) => boolean | Promise<boolean>
     /** Require user approval below 1,000,000 iterations and upgrade eligible accounts after sign-in. */
     enableLowKdfIterationUpgrade?: boolean
     iterations?: number

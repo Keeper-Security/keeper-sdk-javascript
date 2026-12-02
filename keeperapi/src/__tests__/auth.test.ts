@@ -202,6 +202,31 @@ describe.each([
         expect(executeRest).toHaveBeenCalledTimes(1)
     })
 
+    it.each([
+        [10000, true],
+        [999999, false],
+        [1000000, true],
+    ])('hands %i iterations to the application only in the reporting range', async (iterations, allow) => {
+        const onLowKdfIterations = jest.fn(async () => {
+            expect(deriveKey).not.toHaveBeenCalled()
+            expect(executeRest).not.toHaveBeenCalled()
+            return allow
+        })
+        auth.options.onLowKdfIterations = onLowKdfIterations
+        const response = loginResponse({ salt: new Uint8Array(16), iterations })
+        const login = auth.authHashLogin(response, 'test', wrapPassword('test-password'))
+        if (allow) {
+            await login
+            expect(executeRest).toHaveBeenCalledTimes(1)
+            expect(loginSuccess).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), false)
+        } else {
+            await expect(login).rejects.toMatchObject({ code: 'kdf_iterations_approval_required' })
+            expect(deriveKey).not.toHaveBeenCalled()
+            expect(executeRest).not.toHaveBeenCalled()
+        }
+        expect(onLowKdfIterations.mock.calls).toEqual(iterations === 1000000 ? [] : [[iterations]])
+    })
+
     it.each(['upgraded', 'failed', 'restricted', 'alternate', 'default', 'disabled'])(
         'handles post-login upgrade: %s',
         async (outcome) => {
@@ -218,6 +243,10 @@ describe.each([
             loginSuccess.mockRestore()
             const approve = jest.fn().mockResolvedValue(true)
             configureApproval(approve)
+            const onLowKdfIterations = jest.fn().mockResolvedValue(true)
+            if (outcome === 'upgraded') {
+                auth.options.onLowKdfIterations = onLowKdfIterations
+            }
             if (outcome === 'default' || outcome === 'disabled') {
                 auth.options.enableLowKdfIterationUpgrade = outcome === 'default' ? undefined : false
             }
@@ -250,7 +279,10 @@ describe.each([
             })
             await auth.authHashLogin(response, 'test', password, useAlternate)
 
-            expect(approve.mock.calls).toEqual(outcome === 'default' || outcome === 'disabled' ? [] : [[10000]])
+            expect(onLowKdfIterations.mock.calls).toEqual(upgraded ? [[10000]] : [])
+            expect(approve.mock.calls).toEqual(
+                upgraded || outcome === 'default' || outcome === 'disabled' ? [] : [[10000]]
+            )
             expect(executeRest).toHaveBeenCalledTimes(upgraded || outcome === 'failed' ? 2 : 1)
             expect(auth.options.iterations).toBe(upgraded ? 1000000 : 10000)
             expect(saveSessionParameters).toHaveBeenCalledTimes(1)
