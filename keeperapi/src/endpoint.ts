@@ -12,6 +12,7 @@ import {
     normal64Bytes,
     webSafe64FromBytes,
 } from './utils'
+import { getMlKemVariantByKeyLength } from './qrc'
 import { logger, isLevelEnabled, formatProto } from './log'
 import {
     RestMessage,
@@ -92,11 +93,12 @@ export class KeeperEndpoint {
         if (options.locale) {
             this.locale = options.locale
         }
-        if (
-            options.useHpkeForTransmissionKey &&
-            !options.serverPublicKey &&
-            options.deviceConfig.useHpkeTransmission !== false
-        ) {
+        // The HPKE flag is fixed here. A change after register_device gives a 500 error.
+        // A self-managed server uses QRC only with its own ML-KEM key. The cached cloud flag does not apply.
+        const useQrc = options.serverPublicKey
+            ? !!options.serverPublicKey.mlKemKey
+            : options.deviceConfig.useHpkeTransmission !== false
+        if (options.useHpkeForTransmissionKey && useQrc) {
             this.useHpkeForTransmissionKey = true
         }
     }
@@ -110,7 +112,9 @@ export class KeeperEndpoint {
                     ecKeyId: custom.id,
                     key,
                     ecEncryptedKey: await platform.publicEncryptEC(key, custom.key),
-                    mlKemKeyId: 0, // unused: no ML-KEM for a custom key
+                    mlKemKeyId: custom.mlKemId ?? 0, // 0: the key has no ML-KEM key
+                    serverEcPublicKey: custom.key,
+                    serverMlKemPublicKey: custom.mlKemKey,
                 }
             }
             return this._transmissionKey
@@ -314,6 +318,7 @@ export class KeeperEndpoint {
     ): Promise<TOut | void> {
         this._transmissionKey = await this.getTransmissionKey()
         let serverKeyRefetched = false
+        let qrcFallbackUsed = false
         while (true) {
             const payload = 'toBytes' in message ? message.toBytes() : new Uint8Array()
             const apiVersion = message.apiVersion || 0
@@ -324,8 +329,9 @@ export class KeeperEndpoint {
                 sessionToken,
                 locale: this.locale,
                 apiVersion,
-                useHpkeForTransmissionKey: this.useHpkeForTransmissionKey,
+                useHpkeForTransmissionKey: this.isQrcActive(),
             })
+            const qrcSent = this.isQrcActive()
             const url = this.getUrl(message.path)
             const requestId = url.substring(url.lastIndexOf('/') + 1)
             const startTime = Date.now()
@@ -379,18 +385,13 @@ export class KeeperEndpoint {
                                 if (!serverKeyRefetched) {
                                     serverKeyRefetched = true
                                     try {
+                                        const oldKey = this.options.serverPublicKey
                                         const found = await discoverServerPublicKey(this.options.host)
-                                        if (!this.options.serverPublicKey.fingerprint) {
-                                            this.options.serverPublicKey = found
-                                            this._transmissionKey = undefined
-                                            this._transmissionKey = await this.getTransmissionKey()
-                                            continue
-                                        }
-                                        // A pinned key is never replaced here. The caller shows the new fingerprint and confirms it.
                                         if (
-                                            found.id !== this.options.serverPublicKey.id ||
-                                            found.fingerprint !== this.options.serverPublicKey.fingerprint
+                                            oldKey.fingerprint &&
+                                            (found.id !== oldKey.id || found.fingerprint !== oldKey.fingerprint)
                                         ) {
+                                            // A pinned key is never replaced here. The caller shows the new fingerprint and confirms it.
                                             customKeyError = new SelfManagedError('server_key_changed', {
                                                 key_id: errorObj.key_id,
                                                 keyId: found.id,
@@ -398,7 +399,22 @@ export class KeeperEndpoint {
                                             })
                                             break
                                         }
+                                        // The fingerprint covers the EC key only. A pinned key adopts a changed ML-KEM key.
+                                        if (!oldKey.fingerprint || !isSameServerKey(oldKey, found)) {
+                                            await this.useServerPublicKey(found)
+                                            // The same key after a QRC request: send EC only, once.
+                                            if (qrcSent && isSameServerKey(oldKey, found)) {
+                                                this.useHpkeForTransmissionKey = false
+                                            }
+                                            continue
+                                        }
                                     } catch {}
+                                }
+                                if (qrcSent && !qrcFallbackUsed) {
+                                    // The server may not accept QRC. Send EC only, once.
+                                    qrcFallbackUsed = true
+                                    this.useHpkeForTransmissionKey = false
+                                    continue
                                 }
                                 customKeyError = new SelfManagedError('server_key_changed', { key_id: errorObj.key_id })
                                 break
@@ -526,8 +542,20 @@ export class KeeperEndpoint {
             sessionToken,
             locale: this.locale,
             apiVersion,
-            useHpkeForTransmissionKey: this.useHpkeForTransmissionKey,
+            useHpkeForTransmissionKey: this.isQrcActive(),
         })
+    }
+
+    private async useServerPublicKey(key: ServerPublicKey) {
+        this.options.serverPublicKey = key
+        this._transmissionKey = undefined
+        this._transmissionKey = await this.getTransmissionKey()
+    }
+
+    // QRC applies when the HPKE flag is set. A self-managed server also needs its own ML-KEM key.
+    private isQrcActive(): boolean {
+        const custom = this.options.serverPublicKey
+        return this.useHpkeForTransmissionKey && (!custom || !!custom.mlKemKey)
     }
 
     async decryptPushMessage(pushMessageData: Uint8Array): Promise<WssClientResponse> {
@@ -707,8 +735,34 @@ export async function decryptCloudSsoResponse(cloudResponseToken: string, key: U
     return SsoCloudResponse.decode(decryptedData)
 }
 
+function isSameServerKey(a: ServerPublicKey, b: ServerPublicKey): boolean {
+    const same = (x?: Uint8Array, y?: Uint8Array) =>
+        (!x && !y) || (!!x && !!y && x.length === y.length && x.every((v, i) => v === y[i]))
+    return a.id === b.id && a.mlKemId === b.mlKemId && same(a.key, b.key) && same(a.mlKemKey, b.mlKemKey)
+}
+
+/**
+ * Reads the optional ML-KEM key of a server key reply. A missing or invalid key leaves the EC key alone.
+ */
+function parseMlKemKey(body: any): Pick<ServerPublicKey, 'mlKemId' | 'mlKemKey'> {
+    if (body.mlKemPublicKeyId === undefined && body.mlKemPublicKey === undefined) return {}
+    try {
+        const id = body.mlKemPublicKeyId
+        if (typeof id !== 'number' || !Number.isInteger(id) || id < 100 || typeof body.mlKemPublicKey !== 'string') {
+            throw new Error('mlKemPublicKeyId must be an integer of 100 or more, and mlKemPublicKey must be a string')
+        }
+        const mlKemKey = normal64Bytes(body.mlKemPublicKey)
+        getMlKemVariantByKeyLength(mlKemKey.length) // throws for a length that is not ML-KEM-768 or ML-KEM-1024
+        return { mlKemId: id, mlKemKey }
+    } catch (e) {
+        logger.warn(`Ignoring the ML-KEM key of the server: ${(e as Error).message}`)
+        return {}
+    }
+}
+
 /**
  * Fetches the transmission public key of a self-managed server (unauthenticated).
+ * The reply may also hold an ML-KEM key (QRC). An invalid ML-KEM key is ignored and the EC key stays.
  * Throws if the key is malformed or `expectedFingerprint` does not match.
  * The caller must store the key and confirm the fingerprint with the user.
  */
@@ -740,6 +794,7 @@ export async function discoverServerPublicKey(host: string, expectedFingerprint?
         fingerprint,
         ...(routerUrl && { routerUrl }),
         ...(features && { features }),
+        ...parseMlKemKey(body),
     }
 }
 

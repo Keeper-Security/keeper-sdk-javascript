@@ -16,6 +16,7 @@ export {
     getMlKemVariant,
     getMlKemCiphertextLength,
     getMlKemPublicKeyLength,
+    getMlKemVariantByKeyLength,
     QRC_PROTOCOL_VERSION,
     OPTIONAL_DATA_LENGTH,
     ML_KEM_768_CIPHERTEXT_LENGTH,

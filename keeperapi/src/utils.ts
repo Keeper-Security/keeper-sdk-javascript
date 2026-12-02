@@ -7,7 +7,7 @@ import {
     isAllowedEcKeyId,
     isAllowedMlKemKeyId,
 } from './transmissionKeys'
-import { Ciphersuite, HPKE_ECDH_KYBER, MlKemVariant, OPTIONAL_DATA_LENGTH } from './qrc'
+import { Ciphersuite, getMlKemVariantByKeyLength, HPKE_ECDH_KYBER, MlKemVariant, OPTIONAL_DATA_LENGTH } from './qrc'
 import { logger } from './log'
 
 export const formatTimeDiff = (timeDiff: Date): string => {
@@ -106,14 +106,18 @@ export async function generateHpkeTransmissionKey(
 ): Promise<TransmissionKeyHpke> {
     // Validate and get server public keys
     const { ecKeyId, mlKemKeyId } = transmissionKey
-    if (!isAllowedEcKeyId(ecKeyId)) {
+    // A self-managed server supplies its own keys. Its key IDs have no meaning in the cloud tables.
+    const ownKeys = !!transmissionKey.serverMlKemPublicKey
+    if (!ownKeys && !isAllowedEcKeyId(ecKeyId)) {
         throw new Error(`Invalid EC key ID: ${ecKeyId}`)
     }
-    if (!isAllowedMlKemKeyId(mlKemKeyId)) {
+    if (!ownKeys && !isAllowedMlKemKeyId(mlKemKeyId)) {
         throw new Error(`Invalid ML-KEM key ID: ${mlKemKeyId}`)
     }
-    const serverEcPublicKey = platform.keys[ecKeyId]
-    const serverMlKemPublicKey = platform.mlKemKeys[mlKemKeyId]
+    const serverEcPublicKey = ownKeys ? transmissionKey.serverEcPublicKey : platform.keys[ecKeyId as AllowedEcKeyIds]
+    const serverMlKemPublicKey = ownKeys
+        ? transmissionKey.serverMlKemPublicKey
+        : platform.mlKemKeys[mlKemKeyId as AllowedMlKemKeyIds]
     if (!serverEcPublicKey) {
         throw new Error(`EC public key not found for ID: ${ecKeyId}`)
     }
@@ -125,7 +129,9 @@ export async function generateHpkeTransmissionKey(
     const optionalData = useOptionalData ? platform.getRandomBytes(OPTIONAL_DATA_LENGTH) : undefined
 
     // Initialize HPKE with appropriate ciphersuite
-    const mlKemVariant = getKeeperMlKemKeyVariant(mlKemKeyId)
+    const mlKemVariant = ownKeys
+        ? getMlKemVariantByKeyLength(serverMlKemPublicKey.length)
+        : getKeeperMlKemKeyVariant(mlKemKeyId as AllowedMlKemKeyIds)
     let hpke: HPKE_ECDH_KYBER
     switch (mlKemVariant) {
         case MlKemVariant.ML_KEM_768:

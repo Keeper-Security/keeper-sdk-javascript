@@ -35,13 +35,16 @@ export interface ClientConfiguration {
     // discovered `routerUrl` as the Router host. See `Auth.connectToRouter`.
     connectToRouter?: boolean
     // Transmission public key of a self-managed server. When set, the SDK encrypts with this
-    // EC key, skips the cloud key table and ML-KEM, and never switches to a cloud key.
+    // key, skips the cloud key tables, and never switches to a cloud key. The SDK uses ML-KEM (QRC)
+    // only when the key has `mlKemKey` and `useHpkeForTransmissionKey` is set when the endpoint is created.
     // Get it with `discoverServerPublicKey`.
     serverPublicKey?: ServerPublicKey
 }
 export interface ServerPublicKey {
     id: number
     key: Uint8Array // 65-byte uncompressed P-256 point
+    mlKemId?: number // ID of the ML-KEM key. Set together with `mlKemKey`.
+    mlKemKey?: Uint8Array // Raw ML-KEM public key: 1568 bytes (ML-KEM-1024) or 1184 bytes (ML-KEM-768)
     fingerprint?: string // "SHA256:" + unpadded base64 of SHA-256 over `key`
     routerUrl?: string // Router origin of a self-managed server. Missing means no Router.
     features?: Record<string, boolean> // Feature flags of a self-managed server. Missing means unknown.
@@ -107,6 +110,9 @@ export interface TransmissionKey {
     ecKeyId: number
     ecEncryptedKey: Uint8Array
     mlKemKeyId: number
+    // Server keys of a self-managed server. When set, HPKE uses them and never the cloud key tables.
+    serverEcPublicKey?: Uint8Array
+    serverMlKemPublicKey?: Uint8Array
 }
 
 export interface QrcMessageKey {

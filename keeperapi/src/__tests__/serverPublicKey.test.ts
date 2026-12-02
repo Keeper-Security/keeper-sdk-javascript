@@ -10,6 +10,8 @@ import { Authentication } from '../proto'
 import { startLoginMessage } from '../restMessages'
 import { KeeperHttpResponse } from '../commands'
 import { webSafe64FromBytes } from '../utils'
+import { Ciphersuite, HPKE_ECDH_KYBER, MlKemVariant } from '../qrc'
+import { mlKemKeygen } from '../qrc/mlkem'
 
 const SMK_KEY_ID = 7
 
@@ -275,6 +277,198 @@ describe('self-managed server public key', () => {
                 message: 'Cannot connect to smk.example.com. Check your network, then try again.',
                 detail: { statusCode: 404 },
             })
+        })
+    })
+
+    describe('ML-KEM (QRC) with a self-managed server key', () => {
+        const ML_KEM_ID = 101
+        const keyReply = (ec: Uint8Array, ml: Uint8Array, ids = { ec: 7, ml: ML_KEM_ID }) => ({
+            serverPublicKeyId: ids.ec,
+            serverPublicKey: webSafe64FromBytes(ec),
+            mlKemPublicKeyId: ids.ml,
+            mlKemPublicKey: webSafe64FromBytes(ml),
+        })
+        const keyError = () => jsonResponse({ error: 'key', key_id: 7, message: 'key' }, 401)
+        const sent = (post: jest.SpyInstance, n: number) =>
+            Authentication.ApiRequest.decode(post.mock.calls[n][1] as Uint8Array)
+
+        async function qrcConfig(variant: MlKemVariant, mlKemId = ML_KEM_ID, fingerprint?: string) {
+            const ec = await platform.generateECKeyPair()
+            const ml = mlKemKeygen(variant)
+            config.serverPublicKey = {
+                id: SMK_KEY_ID,
+                key: ec.publicKey,
+                mlKemId,
+                mlKemKey: ml.publicKey,
+                ...(fingerprint && { fingerprint }),
+            }
+            return { ec, ml }
+        }
+
+        it.each([
+            [MlKemVariant.ML_KEM_1024, Ciphersuite.HPKE_MLKEM1024_ECDHP256_HKDFSHA256_AESGCM256, 1568],
+            [MlKemVariant.ML_KEM_768, Ciphersuite.HPKE_MLKEM768_ECDHP256_HKDFSHA256_AESGCM256, 1184],
+        ])('sends a QRC request with the supplied keys (%s)', async (variant, suite, keyLength) => {
+            // The ID 100 is a cloud key ID. The supplied key must win over the cloud table.
+            const { ec, ml } = await qrcConfig(variant, 100)
+            expect(config.serverPublicKey?.mlKemKey?.length).toBe(keyLength)
+            const endpoint = new KeeperEndpoint(config)
+            const request = Authentication.ApiRequest.decode(await endpoint.prepareRequest({ a: 1 }))
+            const qrc = request.qrcMessageKey!
+            expect(request.publicKeyId).toBe(100)
+            expect(qrc.ecKeyId).toBe(SMK_KEY_ID)
+            const key = await new HPKE_ECDH_KYBER(suite).decrypt(
+                new Uint8Array(qrc.clientEcPublicKey!),
+                new Uint8Array(qrc.mlKemEncapsulatedKey!),
+                new Uint8Array(qrc.data!),
+                qrc.msgVersion!,
+                ec.privateKey,
+                ec.publicKey,
+                ml.privateKey,
+                new Uint8Array(request.encryptedTransmissionKey)
+            )
+            expect(Array.from(key)).toEqual(Array.from((await endpoint.getTransmissionKey()).key))
+        })
+
+        it('uses EC only when the HPKE flag is off', async () => {
+            await qrcConfig(MlKemVariant.ML_KEM_1024)
+            config.useHpkeForTransmissionKey = false
+            const request = Authentication.ApiRequest.decode(await new KeeperEndpoint(config).prepareRequest({}))
+            expect(request.publicKeyId).toBe(SMK_KEY_ID)
+            expect(request.qrcMessageKey).toBeFalsy()
+        })
+
+        it('parses the ML-KEM fields of the discovery reply', async () => {
+            const ml = mlKemKeygen(MlKemVariant.ML_KEM_1024).publicKey
+            jest.spyOn(platform, 'get').mockResolvedValue(jsonResponse(keyReply(serverKey, ml)))
+            const result = await discoverServerPublicKey('smk.example.com')
+            expect(result.mlKemId).toBe(ML_KEM_ID)
+            expect(Array.from(result.mlKemKey!)).toEqual(Array.from(ml))
+        })
+
+        it('has no ML-KEM fields when the reply has none', async () => {
+            jest.spyOn(platform, 'get').mockResolvedValue(
+                jsonResponse({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey) })
+            )
+            const result = await discoverServerPublicKey('smk.example.com')
+            expect(result.mlKemId).toBeUndefined()
+            expect(result.mlKemKey).toBeUndefined()
+        })
+
+        it.each([
+            [
+                'a wrong key length',
+                () => ({ mlKemPublicKeyId: 101, mlKemPublicKey: webSafe64FromBytes(new Uint8Array(1000)) }),
+            ],
+            ['a missing key', () => ({ mlKemPublicKeyId: 101 })],
+            ['a missing key id', () => ({ mlKemPublicKey: webSafe64FromBytes(new Uint8Array(1568)) })],
+            [
+                'a key id below 100',
+                () => ({ mlKemPublicKeyId: 7, mlKemPublicKey: webSafe64FromBytes(new Uint8Array(1568)) }),
+            ],
+        ])('ignores the ML-KEM key with %s and keeps the EC key', async (_name, extra) => {
+            jest.spyOn(platform, 'get').mockResolvedValue(
+                jsonResponse({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey), ...extra() })
+            )
+            const result = await discoverServerPublicKey('smk.example.com')
+            expect(result.id).toBe(7)
+            expect(result.mlKemId).toBeUndefined()
+            expect(result.mlKemKey).toBeUndefined()
+        })
+
+        it('refetches once on a key error and sends QRC again with a new key', async () => {
+            await qrcConfig(MlKemVariant.ML_KEM_1024)
+            const endpoint = new KeeperEndpoint(config)
+            const newEc = await platform.generateECKeyPair()
+            const newMl = mlKemKeygen(MlKemVariant.ML_KEM_1024).publicKey
+            const get = jest
+                .spyOn(platform, 'get')
+                .mockResolvedValue(jsonResponse(keyReply(newEc.publicKey, newMl, { ec: 8, ml: 102 })))
+            const post = jest.spyOn(platform, 'post').mockResolvedValue(keyError())
+            await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({ code: 'server_key_changed' })
+            expect(get).toHaveBeenCalledTimes(1)
+            // QRC with the new key, then EC once. No more requests.
+            expect(post).toHaveBeenCalledTimes(3)
+            expect(sent(post, 1).publicKeyId).toBe(102)
+            expect(sent(post, 1).qrcMessageKey?.ecKeyId).toBe(8)
+            expect(sent(post, 2).publicKeyId).toBe(8)
+            expect(sent(post, 2).qrcMessageKey).toBeFalsy()
+        })
+
+        it('falls back to EC once when the refetched key is unchanged', async () => {
+            const { ec, ml } = await qrcConfig(MlKemVariant.ML_KEM_1024)
+            const endpoint = new KeeperEndpoint(config)
+            const get = jest
+                .spyOn(platform, 'get')
+                .mockResolvedValue(jsonResponse(keyReply(ec.publicKey, ml.publicKey)))
+            const post = jest.spyOn(platform, 'post').mockResolvedValue(keyError())
+            await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({ code: 'server_key_changed' })
+            expect(get).toHaveBeenCalledTimes(1)
+            expect(post).toHaveBeenCalledTimes(2)
+            expect(sent(post, 0).publicKeyId).toBe(ML_KEM_ID)
+            expect(sent(post, 1).publicKeyId).toBe(SMK_KEY_ID)
+            expect(sent(post, 1).qrcMessageKey).toBeFalsy()
+        })
+
+        it('refetches a pinned key once and falls back to EC once when the key is unchanged', async () => {
+            const ec = await platform.generateECKeyPair()
+            const ml = mlKemKeygen(MlKemVariant.ML_KEM_1024)
+            config.serverPublicKey = {
+                id: SMK_KEY_ID,
+                key: ec.publicKey,
+                mlKemId: ML_KEM_ID,
+                mlKemKey: ml.publicKey,
+                fingerprint: await fingerprintOf(ec.publicKey),
+            }
+            const endpoint = new KeeperEndpoint(config)
+            const get = jest
+                .spyOn(platform, 'get')
+                .mockResolvedValue(
+                    jsonResponse(keyReply(ec.publicKey, ml.publicKey, { ec: SMK_KEY_ID, ml: ML_KEM_ID }))
+                )
+            const post = jest.spyOn(platform, 'post').mockResolvedValue(keyError())
+            await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({ code: 'server_key_changed' })
+            expect(get).toHaveBeenCalledTimes(1)
+            expect(post).toHaveBeenCalledTimes(2)
+            expect(sent(post, 1).qrcMessageKey).toBeFalsy()
+            expect(Array.from(config.serverPublicKey!.key)).toEqual(Array.from(ec.publicKey))
+        })
+
+        it('follows a changed ML-KEM key of a pinned EC key after one refetch', async () => {
+            const ec = await platform.generateECKeyPair()
+            config.serverPublicKey = {
+                id: SMK_KEY_ID,
+                key: ec.publicKey,
+                mlKemId: ML_KEM_ID,
+                mlKemKey: mlKemKeygen(MlKemVariant.ML_KEM_1024).publicKey,
+                fingerprint: await fingerprintOf(ec.publicKey),
+            }
+            const endpoint = new KeeperEndpoint(config)
+            const newMl = mlKemKeygen(MlKemVariant.ML_KEM_1024).publicKey
+            const get = jest
+                .spyOn(platform, 'get')
+                .mockResolvedValue(jsonResponse(keyReply(ec.publicKey, newMl, { ec: SMK_KEY_ID, ml: 102 })))
+            const post = jest.spyOn(platform, 'post').mockResolvedValue(keyError())
+            await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({ code: 'server_key_changed' })
+            expect(get).toHaveBeenCalledTimes(1)
+            // QRC with the new ML-KEM key, then EC once. No more requests.
+            expect(post).toHaveBeenCalledTimes(3)
+            expect(sent(post, 1).publicKeyId).toBe(102)
+            expect(sent(post, 2).qrcMessageKey).toBeFalsy()
+        })
+
+        it('keeps EC only when the key has no ML-KEM key, even after a refetch returns one', async () => {
+            const endpoint = new KeeperEndpoint(config)
+            const newEc = await platform.generateECKeyPair()
+            const newMl = mlKemKeygen(MlKemVariant.ML_KEM_1024).publicKey
+            jest.spyOn(platform, 'get').mockResolvedValue(
+                jsonResponse(keyReply(newEc.publicKey, newMl, { ec: 8, ml: 102 }))
+            )
+            const post = jest.spyOn(platform, 'post').mockResolvedValue(keyError())
+            await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({ code: 'server_key_changed' })
+            expect(post).toHaveBeenCalledTimes(2)
+            expect(sent(post, 1).publicKeyId).toBe(8)
+            expect(sent(post, 1).qrcMessageKey).toBeFalsy()
         })
     })
 })
