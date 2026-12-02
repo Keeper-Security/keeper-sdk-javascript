@@ -135,6 +135,7 @@ describe.each([
         const onCommandFailure = jest.fn()
         const getPassword = jest.fn().mockResolvedValue('test-password')
         const approve = jest.fn().mockResolvedValue(true)
+        auth.options.onLowKdfIterations = approve
         auth.options.enableLowKdfIterationUpgrade = withHandler
         auth.options.authUI3 = {
             getPassword,
@@ -161,7 +162,7 @@ describe.each([
             await expect(login).rejects.toMatchObject({ code: 'kdf_iterations_below_minimum' })
         }
 
-        expect(getPassword).toHaveBeenCalledTimes(1)
+        expect(getPassword).not.toHaveBeenCalled()
         expect(approve).not.toHaveBeenCalled()
         expect(deriveKey).not.toHaveBeenCalled()
         expect(executeRest).toHaveBeenCalledTimes(1)
@@ -184,6 +185,128 @@ describe.each([
         expect(deriveKey).not.toHaveBeenCalled()
         expect(executeRest).toHaveBeenCalledTimes(1)
     })
+
+    it.each([
+        [10000, false],
+        [999999, true],
+        [1000000, false],
+    ])('checks %i before requesting the password (alternate: %s)', async (iterations, alternate) => {
+        const order: string[] = []
+        const salt = new Uint8Array(16).fill(7)
+        const selected = { salt, iterations, name: alternate ? 'alternate' : undefined }
+        const response = loginResponse(selected)
+        if (alternate) response.salt.unshift({ salt: new Uint8Array(), iterations: 1 })
+
+        const getPassword = mockPasswordPrompt(async () => {
+            order.push('password')
+            await Promise.resolve()
+            salt.fill(3)
+            selected.iterations = 1
+            response.encryptedLoginToken.fill(9)
+            return 'test-password'
+        })
+        const report = jest.fn(async () => {
+            order.push('policy')
+            await Promise.resolve()
+            salt.fill(5)
+            selected.iterations = 2
+            return true
+        })
+        auth.options.onLowKdfIterations = report
+        executeRest.mockResolvedValueOnce(response)
+
+        await auth.loginV3({
+            username: 'test',
+            ...(alternate ? { loginType: Authentication.LoginType.ALTERNATE } : {}),
+        })
+
+        const low = iterations < 1000000
+        expect(order).toEqual(low ? ['policy', 'password'] : ['password'])
+        expect(report.mock.calls).toEqual(low ? [[iterations]] : [])
+        expect(getPassword).toHaveBeenCalledWith(alternate)
+        expect(deriveKey).toHaveBeenCalledWith(expect.anything(), new Uint8Array(16).fill(7), iterations)
+        expect(executeRest.mock.calls[1][0].data.encryptedLoginToken).toEqual(new Uint8Array([1, 2, 3]))
+    })
+
+    it.each(['malformed salt', 'malformed count', 'declined', 'callback error'])(
+        'stops before password entry on %s',
+        async (scenario) => {
+            const getPassword = mockPasswordPrompt()
+            const cause = new Error('UI closed')
+            const report = jest.fn(async () => {
+                if (scenario === 'callback error') throw cause
+                return false
+            })
+            auth.options.onLowKdfIterations = report
+            auth.options.enableLowKdfIterationUpgrade = true
+            const response = loginResponse({
+                salt: new Uint8Array(scenario === 'malformed salt' ? 15 : 16),
+                iterations: scenario === 'malformed count' ? 10000.5 : 10000,
+            })
+            executeRest.mockResolvedValueOnce(response)
+            const login = auth.loginV3({ username: 'test' })
+            if (scenario.startsWith('malformed')) {
+                await expect(login).rejects.toBeInstanceOf(InvalidKdfParametersError)
+                expect(report).not.toHaveBeenCalled()
+            } else {
+                await expect(login).rejects.toMatchObject({
+                    code: 'kdf_iterations_approval_required',
+                    ...(scenario === 'callback error' ? { cause } : {}),
+                })
+                expect(report).toHaveBeenCalledWith(10000)
+            }
+            expect(getPassword).not.toHaveBeenCalled()
+            expect(deriveKey).not.toHaveBeenCalled()
+            expect(executeRest).toHaveBeenCalledTimes(1)
+            expect(loginSuccess).not.toHaveBeenCalled()
+        }
+    )
+
+    it('does not reuse approval on a retry or a new login with a supplied password', async () => {
+        const getPassword = mockPasswordPrompt()
+        const cause = new Error('approval interrupted')
+        const report = jest.fn().mockResolvedValueOnce(true).mockRejectedValueOnce(cause).mockResolvedValueOnce(false)
+        const onCommandFailure = jest.fn()
+        auth.options.onCommandFailure = onCommandFailure
+        auth.options.onLowKdfIterations = report
+        const first = loginResponse({ salt: new Uint8Array(16), iterations: 10000 })
+        const second = loginResponse({ salt: new Uint8Array(16).fill(1), iterations: 999999 })
+        executeRest
+            .mockResolvedValueOnce(first)
+            .mockRejectedValueOnce(new Error('wrong password'))
+            .mockResolvedValueOnce(second)
+            .mockResolvedValueOnce(first)
+
+        const payload = { username: 'test', password: 'test-password' }
+        await expect(auth.loginV3(payload)).resolves.toEqual({ result: LoginV3ResultEnum.NOT_LOGGED_IN })
+        expect(onCommandFailure.mock.calls.map(([failure]) => failure.result_code)).toEqual([
+            'auth_failed',
+            'kdf_iterations_approval_required',
+        ])
+        expect(onCommandFailure.mock.calls[1][0].cause).toBe(cause)
+
+        await expect(auth.loginV3(payload)).resolves.toEqual({ result: LoginV3ResultEnum.NOT_LOGGED_IN })
+        expect(report.mock.calls).toEqual([[10000], [999999], [10000]])
+        expect(getPassword).not.toHaveBeenCalled()
+        expect(deriveKey).toHaveBeenCalledTimes(1)
+        expect(executeRest.mock.calls.map(([message]) => message.path)).toEqual([
+            'authentication/start_login',
+            'authentication/validate_auth_hash',
+            'authentication/start_login',
+            'authentication/start_login',
+        ])
+    })
+
+    function mockPasswordPrompt(getPassword = async () => 'test-password') {
+        const prompt = jest.fn(getPassword)
+        auth.options.authUI3 = {
+            getPassword: prompt,
+            waitForDeviceApproval: jest.fn(),
+            waitForTwoFactorCode: jest.fn(),
+        }
+        jest.spyOn(auth, 'connect').mockResolvedValue(undefined)
+        return prompt
+    }
 
     it('does not derive or submit while approval is pending', async () => {
         let approve!: (approved: boolean) => void

@@ -10,8 +10,9 @@ npm install @keeper-security/keeperapi
 
 ## Master-password login policy
 
-Before deriving or submitting a normal or alternate password authentication hash,
-the SDK requires a 16-byte PBKDF2 salt and a safe integer iteration count:
+Before prompting for a normal or alternate master password, the SDK validates the
+server-supplied 16-byte PBKDF2 salt and safe-integer iteration count. It also
+validates when callers supply a password up front or call `authHashLogin` directly.
 
 | Iterations        | Login behavior                                                                                                                                           |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -25,9 +26,11 @@ with `NOT_LOGGED_IN`. Without a handler, the SDK throws the typed error.
 Rejected parameters do not trigger verifier submission or a server report.
 
 Set `onLowKdfIterations(iterations)` in the `Auth` configuration to receive the
-exact count before the SDK derives or submits a verifier. The application owns
+exact count before the SDK requests a password or derives a verifier. The application owns
 the decision and any UI. Return `true` to continue or `false` to reject. A
-rejection or thrown error stops login with `kdf_iterations_approval_required`.
+rejection or thrown error stops login with `kdf_iterations_approval_required`
+without retrying. Callback errors are preserved as the cause. The decision only
+applies to the current response; a new password challenge is evaluated again.
 This callback works without enabling the account upgrade.
 
 To opt in to the upgrade, set `enableLowKdfIterationUpgrade: true` in the `Auth`
