@@ -789,6 +789,30 @@ export class Auth {
         }
 
         this.setLoginParameters(sessionParams.sessionToken, sessionParams.sessionTokenType, sessionParams.accountUid)
+
+        await this.importAccountKeys()
+    }
+
+    private async importAccountKeys() {
+        try {
+            if (this.dataKey) {
+                await platform.importKey('data', this.dataKey, undefined, true)
+            }
+            if (this.eccPrivateKey && this.eccPublicKey) {
+                await platform.importKeyEC(
+                    'pk_ecc',
+                    new Uint8Array(this.eccPrivateKey),
+                    new Uint8Array(this.eccPublicKey),
+                    undefined,
+                    true
+                )
+            }
+            if (this.privateKey) {
+                await platform.importKeyRSA('pk_rsa', this.privateKey, undefined, true)
+            }
+        } catch (e) {
+            logger.warn('Failed to import account keys', e)
+        }
     }
 
     private getSessionParameters(): Partial<SessionParams> {
@@ -1391,6 +1415,8 @@ export class Auth {
         if (this.options.sessionStorage) {
             this.options.sessionStorage.saveSessionParameters(this.getSessionParameters())
         }
+
+        await this.importAccountKeys()
     }
 
     private async upgradeLoginKdfIterations(password: KeyWrapper, dataKey: Uint8Array) {
