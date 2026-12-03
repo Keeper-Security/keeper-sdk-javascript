@@ -777,10 +777,6 @@ export async function discoverServerPublicKey(host: string, expectedFingerprint?
     if (typeof body.serverPublicKeyId !== 'number') {
         throw new SelfManagedError('server_key_invalid', { reason: 'no key id' })
     }
-    // The ids 1 to 6 are RSA keys. The ids 100 and above are ML-KEM keys. The cloud EC table does not apply here.
-    if (!Number.isInteger(body.serverPublicKeyId) || body.serverPublicKeyId < 7 || body.serverPublicKeyId > 99) {
-        throw new SelfManagedError('server_key_invalid', { reason: 'key id must be an integer from 7 to 99' })
-    }
     if (key.length !== 65 || key[0] !== 0x04) {
         throw new SelfManagedError('server_key_invalid', { reason: 'key must be 65 bytes and start with 0x04' })
     }
