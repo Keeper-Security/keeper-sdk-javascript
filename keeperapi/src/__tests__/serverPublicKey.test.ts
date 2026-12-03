@@ -346,6 +346,31 @@ describe('self-managed server public key', () => {
             expect(Array.from(result.mlKemKey!)).toEqual(Array.from(ml))
         })
 
+        it('accepts a discovered EC id 21 and ML-KEM id 8256 and sends QRC with them', async () => {
+            const ec = await platform.generateECKeyPair()
+            const ml = mlKemKeygen(MlKemVariant.ML_KEM_1024)
+            jest.spyOn(platform, 'get').mockResolvedValue(
+                jsonResponse(keyReply(ec.publicKey, ml.publicKey, { ec: 21, ml: 8256 }))
+            )
+            const found = await discoverServerPublicKey('smk.example.com')
+            expect(found.id).toBe(21)
+            expect(found.mlKemId).toBe(8256)
+            expect(found.mlKemKey?.length).toBe(1568)
+            config.serverPublicKey = found
+            const request = Authentication.ApiRequest.decode(await new KeeperEndpoint(config).prepareRequest({}))
+            expect(request.publicKeyId).toBe(8256)
+            expect(request.qrcMessageKey?.ecKeyId).toBe(21)
+        })
+
+        it.each([[6], [100], [7.5], ['7']])('rejects the discovered EC id %p', async (id) => {
+            jest.spyOn(platform, 'get').mockResolvedValue(
+                jsonResponse({ serverPublicKeyId: id, serverPublicKey: webSafe64FromBytes(serverKey) })
+            )
+            await expect(discoverServerPublicKey('smk.example.com')).rejects.toMatchObject({
+                code: 'server_key_invalid',
+            })
+        })
+
         it('has no ML-KEM fields when the reply has none', async () => {
             jest.spyOn(platform, 'get').mockResolvedValue(
                 jsonResponse({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey) })
