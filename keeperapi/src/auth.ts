@@ -138,6 +138,13 @@ export class InvalidKdfParametersError extends Error {
 const MIN_LOGIN_KDF_ITERATIONS = 10000
 const TARGET_LOGIN_KDF_ITERATIONS = 1000000
 
+type PreparedAuthHash = {
+    salt: { salt: Uint8Array; iterations: number }
+    encryptedLoginToken: Uint8Array
+    useAlternate: boolean
+    shouldUpgrade: boolean
+}
+
 export class LoginKdfPolicyError extends Error {
     constructor(readonly code: 'kdf_iterations_below_minimum' | 'kdf_iterations_approval_required') {
         super(
@@ -478,6 +485,7 @@ export class Auth {
                     result_code: resultCode,
                     message: errorMessage,
                     error: error.message,
+                    ...(error instanceof LoginKdfPolicyError && 'cause' in error ? { cause: error.cause } : {}),
                 })
             } else {
                 throw error
@@ -679,11 +687,20 @@ export class Auth {
                         }
                     }
                     break
-                case Authentication.LoginState.REQUIRES_AUTH_HASH:
-                    // TODO: loop in authHashLogin until successful or get into
-                    // some other state other than Authentication.LoginState.REQUIRES_AUTH_HASH
+                case Authentication.LoginState.REQUIRES_AUTH_HASH: {
+                    const useAlternate = loginType === LoginType.ALTERNATE
+                    let prepared: PreparedAuthHash
+                    try {
+                        prepared = await this.prepareAuthHash(loginResponse, useAlternate)
+                    } catch (error) {
+                        if (error instanceof InvalidKdfParametersError || error instanceof LoginKdfPolicyError) {
+                            handleError(error.code, loginResponse, error)
+                            return { result: LoginV3ResultEnum.NOT_LOGGED_IN }
+                        }
+                        throw error
+                    }
                     if (!wrappedPassword && this.options.authUI3?.getPassword) {
-                        password = await this.options.authUI3.getPassword(loginType === LoginType.ALTERNATE)
+                        password = await this.options.authUI3.getPassword(useAlternate)
                         if (password) {
                             if (typeof password === 'string') {
                                 wrappedPassword = wrapPassword(password)
@@ -695,27 +712,14 @@ export class Auth {
                     }
 
                     try {
-                        await this.authHashLogin(
-                            loginResponse,
-                            username,
-                            wrappedPassword,
-                            loginType === LoginType.ALTERNATE
-                        )
+                        await this.submitAuthHash(prepared, wrappedPassword)
                         return
                     } catch (e: any) {
                         wrappedPassword = undefined
-                        if (e instanceof InvalidKdfParametersError || e instanceof LoginKdfPolicyError) {
-                            handleError(e.code, loginResponse, e)
-                            return { result: LoginV3ResultEnum.NOT_LOGGED_IN }
-                        }
                         handleError('auth_failed', loginResponse, e)
-                        const error = e as Error
-                        // @ts-ignore
-                        if (error.cause?.message === 'No alternate master password found') {
-                            return
-                        }
                         break
                     }
+                }
                 case Authentication.LoginState.LOGGED_IN:
                     try {
                         await this.loginSuccess(loginResponse, undefined)
@@ -1235,12 +1239,19 @@ export class Auth {
         password: KeyWrapper,
         useAlternate: boolean = false
     ) {
+        await this.submitAuthHash(await this.prepareAuthHash(loginResponse, useAlternate), password)
+    }
+
+    private async prepareAuthHash(
+        loginResponse: NN<Authentication.ILoginResponse>,
+        useAlternate: boolean
+    ): Promise<PreparedAuthHash> {
         // TODO test for account transfer and account recovery
         const selectedSalt = useAlternate
             ? loginResponse.salt.find((s) => s.name === 'alternate')
             : loginResponse.salt[0]
         if (!selectedSalt) {
-            const error = new Error('Salt missing from API response')
+            const error = new InvalidKdfParametersError('Salt missing from API response')
             if (useAlternate) {
                 error.cause = Error('No alternate master password found')
             }
@@ -1254,18 +1265,22 @@ export class Auth {
         ) {
             throw new LoginKdfPolicyError('kdf_iterations_below_minimum')
         }
-        if (!hasValidKdfParameters(selectedSalt)) {
+        if (
+            !hasValidKdfParameters(selectedSalt) ||
+            !ArrayBuffer.isView(selectedSalt.salt) ||
+            Object.prototype.toString.call(selectedSalt.salt) !== '[object Uint8Array]'
+        ) {
             throw new InvalidKdfParametersError(
                 'Server-supplied KDF parameters must use a 16-byte salt and a safe integer iteration count'
             )
         }
-        const salt = { salt: selectedSalt.salt, iterations: selectedSalt.iterations }
+        // Keep both the approved parameters and their login challenge private to this response.
+        const salt = { salt: new Uint8Array(selectedSalt.salt), iterations: selectedSalt.iterations }
+        const encryptedLoginToken = new Uint8Array(loginResponse.encryptedLoginToken)
         const shouldUpgrade =
             this.options.enableLowKdfIterationUpgrade === true && salt.iterations < TARGET_LOGIN_KDF_ITERATIONS
         const onLowKdfIterations = this.options.onLowKdfIterations
         if (salt.iterations < TARGET_LOGIN_KDF_ITERATIONS && (onLowKdfIterations || shouldUpgrade)) {
-            // Keep the accepted parameters independent of changes while the application awaits the user.
-            salt.salt = new Uint8Array(salt.salt)
             const rejection = new LoginKdfPolicyError('kdf_iterations_approval_required')
             let approved: boolean | undefined
             try {
@@ -1273,15 +1288,20 @@ export class Auth {
                     ? await onLowKdfIterations(salt.iterations)
                     : await this.options.authUI3?.approveLowKdfIterations?.(salt.iterations)
             } catch (error) {
-                rejection.cause = error instanceof Error ? error : undefined
-                throw rejection
+                throw Object.assign(rejection, { cause: error })
             }
             if (approved !== true) {
                 throw rejection
             }
         }
+        return { salt, encryptedLoginToken, useAlternate, shouldUpgrade }
+    }
 
-        this.options.salt = salt.salt
+    private async submitAuthHash(
+        { salt, encryptedLoginToken, useAlternate, shouldUpgrade }: PreparedAuthHash,
+        password: KeyWrapper
+    ) {
+        this.options.salt = new Uint8Array(salt.salt)
         this.options.iterations = salt.iterations
 
         const authHashKey = await platform.deriveKey(password, salt.salt, salt.iterations)
@@ -1289,7 +1309,7 @@ export class Auth {
 
         const loginMsg = validateAuthHashMessage({
             authResponse: authHash,
-            encryptedLoginToken: loginResponse.encryptedLoginToken,
+            encryptedLoginToken,
         })
         const loginResp = await this.executeRest(loginMsg, { sensitive: true })
         if (loginResp.cloneCode && loginResp.cloneCode.length > 0) {
