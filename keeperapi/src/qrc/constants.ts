@@ -74,6 +74,20 @@ export function getMlKemCiphertextLength(variant: MlKemVariant): number {
     }
 }
 
+// Get the ML-KEM variant of a raw public key by its length. Any other length throws.
+export function getMlKemVariantByKeyLength(length: number): MlKemVariant {
+    switch (length) {
+        case ML_KEM_768_PUBLIC_KEY_LENGTH:
+            return MlKemVariant.ML_KEM_768
+        case ML_KEM_1024_PUBLIC_KEY_LENGTH:
+            return MlKemVariant.ML_KEM_1024
+        default:
+            throw new Error(
+                `Invalid ML-KEM public key length ${length}: expected ${ML_KEM_768_PUBLIC_KEY_LENGTH} or ${ML_KEM_1024_PUBLIC_KEY_LENGTH}`
+            )
+    }
+}
+
 // Get ML-KEM public key length for a given variant
 export function getMlKemPublicKeyLength(variant: MlKemVariant): number {
     switch (variant) {

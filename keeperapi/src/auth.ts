@@ -311,7 +311,7 @@ export class Auth {
     }
 
     async connect() {
-        const url = getKeeperPushSocketUrl(this.options.host)
+        const url = getKeeperPushSocketUrl(this.options.host, !!this.options.serverPublicKey)
         const getConnectionRequest = (messageSessionUid) => this.endpoint.getPushConnectionRequest(messageSessionUid)
 
         this.socket = await createAsyncSocket(url, this.messageSessionUid, getConnectionRequest)
@@ -346,7 +346,8 @@ export class Auth {
 
     /**
      * Opens a WebSocket to the KRouter user endpoint
-     * (`wss://connect.<host>/api/user/client`). This is separate from the
+     * (`wss://<router host>/api/user/client`). A self-managed server uses its
+     * discovered `routerUrl`. This is separate from the
      * KeeperApp push socket opened by `connect()`. Requires a session token, so
      * call it after login. When `ClientConfiguration.connectToRouter` is set this
      * runs automatically once the session token is available.
