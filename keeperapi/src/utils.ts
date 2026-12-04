@@ -32,7 +32,7 @@ export function parseRouterUrl(value: unknown): string | undefined {
     if (typeof value !== 'string' || !/^https:\/\/[^/?#@\s]+$/.test(value)) return undefined
     try {
         const url = new URL(value)
-        return url.protocol === 'https:' && url.hostname ? value : undefined
+        return url.protocol === 'https:' && url.host ? value : undefined
     } catch {
         return undefined
     }
