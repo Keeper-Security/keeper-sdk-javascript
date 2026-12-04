@@ -34,12 +34,12 @@ describe('getKeeperRouterUrl', () => {
         )
     })
     it('uses routerUrl for a self-managed host', () => {
-        expect(getKeeperRouterUrl('10.0.0.99', 'api/x', true, 'https://r.example.com:8443')).toBe(
-            'https://r.example.com:8443/api/x'
-        )
+        expect(
+            getKeeperRouterUrl('10.0.0.99', 'api/x', { selfManaged: true, routerUrl: 'https://r.example.com:8443' })
+        ).toBe('https://r.example.com:8443/api/x')
     })
     it('throws and does not guess connect.<host> without routerUrl', () => {
-        expect(() => getKeeperRouterUrl('10.0.0.99', 'api/x', true)).toThrow('Router is not available')
+        expect(() => getKeeperRouterUrl('10.0.0.99', 'api/x', { selfManaged: true })).toThrow('Router is not available')
     })
 })
 

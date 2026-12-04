@@ -39,8 +39,13 @@ export function parseRouterUrl(value: unknown): string | undefined {
 }
 
 // A self-managed server has no connect.<host>. Its Router address is the discovered `routerUrl`.
-export function getKeeperRouterUrl(host: KeeperHost, forPath: string, selfManaged = false, routerUrl?: string) {
-    if (selfManaged) {
+export function getKeeperRouterUrl(
+    host: KeeperHost,
+    forPath: string,
+    options?: { selfManaged?: boolean; routerUrl?: string }
+) {
+    if (options?.selfManaged) {
+        const routerUrl = options.routerUrl
         if (!routerUrl) throw new Error('Router is not available on this server.')
         return `${routerUrl}/${forPath}`
     }

@@ -267,12 +267,10 @@ export class KeeperEndpoint {
             TransmissionKey: platform.bytesToBase64(transmissionKey.ecEncryptedKey),
             Authorization: `KeeperUser ${platform.bytesToBase64(encryptedSessionToken)}`,
         }
-        const url = getKeeperRouterUrl(
-            this.options.host,
-            message.path,
-            !!this.options.serverPublicKey,
-            this.options.serverPublicKey?.routerUrl
-        )
+        const url = getKeeperRouterUrl(this.options.host, message.path, {
+            selfManaged: !!this.options.serverPublicKey,
+            routerUrl: this.options.serverPublicKey?.routerUrl,
+        })
         const requestId = url.substring(url.lastIndexOf('/') + 1)
         if (isLevelEnabled('debug')) {
             logger.debug(...formatProto(`→ ${url}`, (message as { data?: unknown }).data))
@@ -575,12 +573,10 @@ export class KeeperEndpoint {
         const encryptedSessionToken = await platform.aesGcmEncrypt(sessionTokenBytes, transmissionKey.key)
         const authorization = `KeeperUser ${webSafe64FromBytes(encryptedSessionToken)}`
         const transmissionKeyParam = webSafe64FromBytes(transmissionKey.ecEncryptedKey)
-        const httpUrl = getKeeperRouterUrl(
-            this.options.host,
-            'api/user/client',
-            !!this.options.serverPublicKey,
-            this.options.serverPublicKey?.routerUrl
-        )
+        const httpUrl = getKeeperRouterUrl(this.options.host, 'api/user/client', {
+            selfManaged: !!this.options.serverPublicKey,
+            routerUrl: this.options.serverPublicKey?.routerUrl,
+        })
         const wssUrl = httpUrl.replace(/^http/, 'ws')
         return (
             `${wssUrl}?Authorization=${encodeURIComponent(authorization)}` +
