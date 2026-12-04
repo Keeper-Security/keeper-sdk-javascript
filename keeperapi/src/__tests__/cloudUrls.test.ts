@@ -7,7 +7,7 @@ import { browserPlatform } from '../browser/platform'
 import { ClientConfigurationInternal } from '../configuration'
 import { Authentication } from '../proto'
 import { getKeeperPushSocketUrl, getKeeperRouterUrl } from '../utils'
-import { preLoginMessage } from '../restMessages'
+import { startLoginMessage } from '../restMessages'
 
 const cloudHosts = [
     'keepersecurity.com',
@@ -68,7 +68,7 @@ describe('KeeperEndpoint cloud behaviour without serverPublicKey', () => {
         expect(key.mlKemKeyId).toBe(136)
     })
 
-    it('getPreLogin follows region_redirect', async () => {
+    it('executeRest follows region_redirect', async () => {
         const endpoint = new KeeperEndpoint(config)
         const urls: string[] = []
         const post = jest.spyOn(platform, 'post').mockImplementation(async (url: string) => {
@@ -77,7 +77,7 @@ describe('KeeperEndpoint cloud behaviour without serverPublicKey', () => {
                 return reply(JSON.stringify({ error: 'region_redirect', region_host: 'keepersecurity.eu' })) as any
             }
             const key = (await endpoint.getTransmissionKey()).key
-            const body = Authentication.PreLoginResponse.encode({}).finish()
+            const body = Authentication.LoginResponse.encode({}).finish()
             return {
                 statusCode: 200,
                 headers: new Headers(),
@@ -85,7 +85,7 @@ describe('KeeperEndpoint cloud behaviour without serverPublicKey', () => {
             } as any
         })
         endpoint.deviceToken = new Uint8Array([1, 2, 3])
-        await endpoint.getPreLogin('user@example.com')
+        await endpoint.executeRest(startLoginMessage({ clientVersion: 'ec17.6.0', username: 'user@example.com' }))
         expect(post).toHaveBeenCalledTimes(2)
         expect(urls[0]).toMatch(/^https:\/\/keepersecurity\.com\//)
         expect(urls[1]).toMatch(/^https:\/\/keepersecurity\.eu\//)
@@ -94,10 +94,7 @@ describe('KeeperEndpoint cloud behaviour without serverPublicKey', () => {
     it('executeRest failure throws a plain Error with the server text', async () => {
         jest.spyOn(platform, 'post').mockResolvedValue(reply('server says no') as any)
         const endpoint = new KeeperEndpoint(config)
-        const message = preLoginMessage({
-            authRequest: { clientVersion: 'ec17.6.0', username: 'u', encryptedDeviceToken: new Uint8Array([1]) },
-            loginType: Authentication.LoginType.NORMAL,
-        })
+        const message = startLoginMessage({ clientVersion: 'ec17.6.0', username: 'u' })
         const error = await endpoint.executeRest(message).catch((e) => e)
         expect(error).toBeInstanceOf(Error)
         expect(error.constructor).toBe(Error)
