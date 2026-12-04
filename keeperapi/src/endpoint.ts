@@ -316,7 +316,6 @@ export class KeeperEndpoint {
     ): Promise<TOut | void> {
         this._transmissionKey = await this.getTransmissionKey()
         let serverKeyRefetched = false
-        let qrcFallbackUsed = false
         while (true) {
             const payload = 'toBytes' in message ? message.toBytes() : new Uint8Array()
             const apiVersion = message.apiVersion || 0
@@ -329,7 +328,6 @@ export class KeeperEndpoint {
                 apiVersion,
                 useHpkeForTransmissionKey: this.useHpkeForTransmissionKey,
             })
-            const qrcSent = this.useHpkeForTransmissionKey
             const url = this.getUrl(message.path)
             const requestId = url.substring(url.lastIndexOf('/') + 1)
             const startTime = Date.now()
@@ -385,34 +383,22 @@ export class KeeperEndpoint {
                                     try {
                                         const oldKey = this.options.serverPublicKey
                                         const found = await discoverServerPublicKey(this.options.host)
-                                        if (
-                                            oldKey.fingerprint &&
-                                            (found.id !== oldKey.id || found.fingerprint !== oldKey.fingerprint)
-                                        ) {
-                                            // A pinned key is never replaced here. The caller shows the new fingerprint and confirms it.
-                                            customKeyError = new SelfManagedError('server_key_changed', {
-                                                key_id: errorObj.key_id,
-                                                keyId: found.id,
-                                                fingerprint: found.fingerprint,
-                                            })
-                                            break
-                                        }
-                                        // The fingerprint covers the EC key only. A pinned key adopts a changed ML-KEM key.
-                                        if (!oldKey.fingerprint || !isSameServerKey(oldKey, found)) {
-                                            await this.useServerPublicKey(found)
-                                            // The same key after a QRC request: send EC only, once.
-                                            if (qrcSent && isSameServerKey(oldKey, found)) {
-                                                this.useHpkeForTransmissionKey = false
+                                        if (!isSameServerKey(oldKey, found)) {
+                                            if (oldKey.fingerprint) {
+                                                // A pinned key is never replaced here. Any change is an error.
+                                                // The caller shows the new fingerprint and confirms it.
+                                                customKeyError = new SelfManagedError('server_key_changed', {
+                                                    key_id: errorObj.key_id,
+                                                    keyId: found.id,
+                                                    fingerprint: found.fingerprint,
+                                                })
+                                                break
                                             }
+                                            // An unpinned key is adopted. A key without ML-KEM key selects EC only.
+                                            await this.useServerPublicKey(found)
                                             continue
                                         }
                                     } catch {}
-                                }
-                                if (qrcSent && !qrcFallbackUsed) {
-                                    // The server may not accept QRC. Send EC only, once.
-                                    qrcFallbackUsed = true
-                                    this.useHpkeForTransmissionKey = false
-                                    continue
                                 }
                                 customKeyError = new SelfManagedError('server_key_changed', { key_id: errorObj.key_id })
                                 break
