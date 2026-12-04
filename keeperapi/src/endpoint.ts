@@ -327,9 +327,9 @@ export class KeeperEndpoint {
                 sessionToken,
                 locale: this.locale,
                 apiVersion,
-                useHpkeForTransmissionKey: this.isQrcActive(),
+                useHpkeForTransmissionKey: this.useHpkeForTransmissionKey,
             })
-            const qrcSent = this.isQrcActive()
+            const qrcSent = this.useHpkeForTransmissionKey
             const url = this.getUrl(message.path)
             const requestId = url.substring(url.lastIndexOf('/') + 1)
             const startTime = Date.now()
@@ -540,20 +540,16 @@ export class KeeperEndpoint {
             sessionToken,
             locale: this.locale,
             apiVersion,
-            useHpkeForTransmissionKey: this.isQrcActive(),
+            useHpkeForTransmissionKey: this.useHpkeForTransmissionKey,
         })
     }
 
     private async useServerPublicKey(key: ServerPublicKey) {
         this.options.serverPublicKey = key
+        // A server key without an ML-KEM key uses the EC path. The flag is not set to true again.
+        if (!key.mlKemKey) this.useHpkeForTransmissionKey = false
         this._transmissionKey = undefined
         this._transmissionKey = await this.getTransmissionKey()
-    }
-
-    // QRC applies when the HPKE flag is set. A self-managed server also needs its own ML-KEM key.
-    private isQrcActive(): boolean {
-        const custom = this.options.serverPublicKey
-        return this.useHpkeForTransmissionKey && (!custom || !!custom.mlKemKey)
     }
 
     async decryptPushMessage(pushMessageData: Uint8Array): Promise<WssClientResponse> {

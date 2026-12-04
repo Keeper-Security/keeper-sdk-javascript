@@ -457,6 +457,23 @@ describe('self-managed server public key', () => {
             expect(sent(post, 2).qrcMessageKey).toBeFalsy()
         })
 
+        it('uses EC after a refetch returns a key without an ML-KEM key', async () => {
+            await qrcConfig(MlKemVariant.ML_KEM_1024)
+            const endpoint = new KeeperEndpoint(config)
+            const newEc = await platform.generateECKeyPair()
+            jest.spyOn(platform, 'get').mockResolvedValue(
+                jsonResponse({ serverPublicKeyId: 1001, serverPublicKey: webSafe64FromBytes(newEc.publicKey) })
+            )
+            const post = jest.spyOn(platform, 'post').mockResolvedValue(keyError())
+            await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({ code: 'server_key_changed' })
+            expect(sent(post, 0).qrcMessageKey).toBeTruthy()
+            expect(sent(post, 1).publicKeyId).toBe(1001)
+            expect(sent(post, 1).qrcMessageKey).toBeFalsy()
+            const next = Authentication.ApiRequest.decode(await endpoint.prepareRequest({}))
+            expect(next.publicKeyId).toBe(1001)
+            expect(next.qrcMessageKey).toBeFalsy()
+        })
+
         it('keeps EC only when the key has no ML-KEM key, even after a refetch returns one', async () => {
             const endpoint = new KeeperEndpoint(config)
             const newEc = await platform.generateECKeyPair()
