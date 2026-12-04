@@ -13,7 +13,7 @@ import { webSafe64FromBytes } from '../utils'
 import { Ciphersuite, HPKE_ECDH_KYBER, MlKemVariant } from '../qrc'
 import { mlKemKeygen } from '../qrc/mlkem'
 
-const SMK_KEY_ID = 7
+const SMK_KEY_ID = 1000
 
 async function fingerprintOf(key: Uint8Array): Promise<string> {
     const digest = await platform.sha256(key)
@@ -61,7 +61,7 @@ describe('self-managed server public key', () => {
 
     afterEach(() => jest.restoreAllMocks())
 
-    it('encrypts with the custom key id 7 and does not use ML-KEM', async () => {
+    it('encrypts with the custom key id 1000 and does not use ML-KEM', async () => {
         const endpoint = new KeeperEndpoint(config)
         const bytes = await endpoint.prepareRequest({ a: 1 })
         const request = Authentication.ApiRequest.decode(bytes)
@@ -107,15 +107,15 @@ describe('self-managed server public key', () => {
         const newKey = (await platform.generateECKeyPair()).publicKey
         const get = jest
             .spyOn(platform, 'get')
-            .mockResolvedValue(jsonResponse({ serverPublicKeyId: 8, serverPublicKey: webSafe64FromBytes(newKey) }))
+            .mockResolvedValue(jsonResponse({ serverPublicKeyId: 1001, serverPublicKey: webSafe64FromBytes(newKey) }))
         const post = jest
             .spyOn(platform, 'post')
-            .mockResolvedValue(jsonResponse({ error: 'key', key_id: 8, message: 'key' }, 401))
+            .mockResolvedValue(jsonResponse({ error: 'key', key_id: 1001, message: 'key' }, 401))
         await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({ code: 'server_key_changed' })
         expect(get).toHaveBeenCalledTimes(1)
         expect(post).toHaveBeenCalledTimes(2)
-        expect(Authentication.ApiRequest.decode(post.mock.calls[1][1] as Uint8Array).publicKeyId).toBe(8)
-        expect(config.serverPublicKey?.id).toBe(8)
+        expect(Authentication.ApiRequest.decode(post.mock.calls[1][1] as Uint8Array).publicKeyId).toBe(1001)
+        expect(config.serverPublicKey?.id).toBe(1001)
     })
 
     describe('a pinned key and a key error', () => {
@@ -164,12 +164,12 @@ describe('self-managed server public key', () => {
 
         it('reports a new key id and does not adopt it', async () => {
             const newKey = (await platform.generateECKeyPair()).publicKey
-            const get = discovery(8, newKey)
+            const get = discovery(1001, newKey)
             const post = jest.spyOn(platform, 'post').mockResolvedValue(jsonResponse(KEY_ERROR, 401))
             const endpoint = new KeeperEndpoint(config)
             await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({
                 code: 'server_key_changed',
-                detail: { keyId: 8, fingerprint: await fingerprintOf(newKey) },
+                detail: { keyId: 1001, fingerprint: await fingerprintOf(newKey) },
             })
             expect(get).toHaveBeenCalledTimes(1)
             expect(post).toHaveBeenCalledTimes(1)
@@ -220,16 +220,16 @@ describe('self-managed server public key', () => {
 
         it('returns the key and fingerprint', async () => {
             const fp = await fingerprintOf(serverKey)
-            const get = mockGet({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey), extra: 1 })
+            const get = mockGet({ serverPublicKeyId: 1000, serverPublicKey: webSafe64FromBytes(serverKey), extra: 1 })
             const result = await discoverServerPublicKey('smk.example.com', fp)
             expect(get.mock.calls[0][0]).toMatch(/^https:\/\/smk\.example\.com\/api\/rest\/[^/]*$/)
-            expect(result.id).toBe(7)
+            expect(result.id).toBe(1000)
             expect(Array.from(result.key)).toEqual(Array.from(serverKey))
             expect(result.fingerprint).toBe(fp)
         })
 
         it('rejects a key that is not 65 bytes', async () => {
-            mockGet({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey.slice(0, 64)) })
+            mockGet({ serverPublicKeyId: 1000, serverPublicKey: webSafe64FromBytes(serverKey.slice(0, 64)) })
             await expect(discoverServerPublicKey('smk.example.com')).rejects.toMatchObject({
                 code: 'server_key_invalid',
                 message: 'The server sent a key that this app cannot use. Contact your administrator.',
@@ -239,7 +239,7 @@ describe('self-managed server public key', () => {
         it('rejects a key that does not start with 0x04', async () => {
             const bad = serverKey.slice()
             bad[0] = 0x02
-            mockGet({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(bad) })
+            mockGet({ serverPublicKeyId: 1000, serverPublicKey: webSafe64FromBytes(bad) })
             await expect(discoverServerPublicKey('smk.example.com')).rejects.toMatchObject({
                 code: 'server_key_invalid',
                 message: 'The server sent a key that this app cannot use. Contact your administrator.',
@@ -247,7 +247,7 @@ describe('self-managed server public key', () => {
         })
 
         it('rejects a fingerprint mismatch', async () => {
-            mockGet({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey) })
+            mockGet({ serverPublicKeyId: 1000, serverPublicKey: webSafe64FromBytes(serverKey) })
             await expect(discoverServerPublicKey('smk.example.com', 'SHA256:wrong')).rejects.toMatchObject({
                 code: 'fingerprint_mismatch',
                 message:
@@ -257,7 +257,7 @@ describe('self-managed server public key', () => {
         })
 
         it('accepts standard base64 key input', async () => {
-            mockGet({ serverPublicKeyId: 7, serverPublicKey: platform.bytesToBase64(serverKey) })
+            mockGet({ serverPublicKeyId: 1000, serverPublicKey: platform.bytesToBase64(serverKey) })
             const result = await discoverServerPublicKey('smk.example.com')
             expect(Array.from(result.key)).toEqual(Array.from(serverKey))
         })
@@ -282,13 +282,13 @@ describe('self-managed server public key', () => {
 
     describe('ML-KEM (QRC) with a self-managed server key', () => {
         const ML_KEM_ID = 101
-        const keyReply = (ec: Uint8Array, ml: Uint8Array, ids = { ec: 7, ml: ML_KEM_ID }) => ({
+        const keyReply = (ec: Uint8Array, ml: Uint8Array, ids = { ec: 1000, ml: ML_KEM_ID }) => ({
             serverPublicKeyId: ids.ec,
             serverPublicKey: webSafe64FromBytes(ec),
             mlKemPublicKeyId: ids.ml,
             mlKemPublicKey: webSafe64FromBytes(ml),
         })
-        const keyError = () => jsonResponse({ error: 'key', key_id: 7, message: 'key' }, 401)
+        const keyError = () => jsonResponse({ error: 'key', key_id: 1000, message: 'key' }, 401)
         const sent = (post: jest.SpyInstance, n: number) =>
             Authentication.ApiRequest.decode(post.mock.calls[n][1] as Uint8Array)
 
@@ -348,7 +348,7 @@ describe('self-managed server public key', () => {
 
         it('has no ML-KEM fields when the reply has none', async () => {
             jest.spyOn(platform, 'get').mockResolvedValue(
-                jsonResponse({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey) })
+                jsonResponse({ serverPublicKeyId: 1000, serverPublicKey: webSafe64FromBytes(serverKey) })
             )
             const result = await discoverServerPublicKey('smk.example.com')
             expect(result.mlKemId).toBeUndefined()
@@ -368,10 +368,10 @@ describe('self-managed server public key', () => {
             ],
         ])('ignores the ML-KEM key with %s and keeps the EC key', async (_name, extra) => {
             jest.spyOn(platform, 'get').mockResolvedValue(
-                jsonResponse({ serverPublicKeyId: 7, serverPublicKey: webSafe64FromBytes(serverKey), ...extra() })
+                jsonResponse({ serverPublicKeyId: 1000, serverPublicKey: webSafe64FromBytes(serverKey), ...extra() })
             )
             const result = await discoverServerPublicKey('smk.example.com')
-            expect(result.id).toBe(7)
+            expect(result.id).toBe(1000)
             expect(result.mlKemId).toBeUndefined()
             expect(result.mlKemKey).toBeUndefined()
         })
@@ -383,15 +383,15 @@ describe('self-managed server public key', () => {
             const newMl = mlKemKeygen(MlKemVariant.ML_KEM_1024).publicKey
             const get = jest
                 .spyOn(platform, 'get')
-                .mockResolvedValue(jsonResponse(keyReply(newEc.publicKey, newMl, { ec: 8, ml: 102 })))
+                .mockResolvedValue(jsonResponse(keyReply(newEc.publicKey, newMl, { ec: 1001, ml: 102 })))
             const post = jest.spyOn(platform, 'post').mockResolvedValue(keyError())
             await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({ code: 'server_key_changed' })
             expect(get).toHaveBeenCalledTimes(1)
             // QRC with the new key, then EC once. No more requests.
             expect(post).toHaveBeenCalledTimes(3)
             expect(sent(post, 1).publicKeyId).toBe(102)
-            expect(sent(post, 1).qrcMessageKey?.ecKeyId).toBe(8)
-            expect(sent(post, 2).publicKeyId).toBe(8)
+            expect(sent(post, 1).qrcMessageKey?.ecKeyId).toBe(1001)
+            expect(sent(post, 2).publicKeyId).toBe(1001)
             expect(sent(post, 2).qrcMessageKey).toBeFalsy()
         })
 
@@ -462,12 +462,12 @@ describe('self-managed server public key', () => {
             const newEc = await platform.generateECKeyPair()
             const newMl = mlKemKeygen(MlKemVariant.ML_KEM_1024).publicKey
             jest.spyOn(platform, 'get').mockResolvedValue(
-                jsonResponse(keyReply(newEc.publicKey, newMl, { ec: 8, ml: 102 }))
+                jsonResponse(keyReply(newEc.publicKey, newMl, { ec: 1001, ml: 102 }))
             )
             const post = jest.spyOn(platform, 'post').mockResolvedValue(keyError())
             await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({ code: 'server_key_changed' })
             expect(post).toHaveBeenCalledTimes(2)
-            expect(sent(post, 1).publicKeyId).toBe(8)
+            expect(sent(post, 1).publicKeyId).toBe(1001)
             expect(sent(post, 1).qrcMessageKey).toBeFalsy()
         })
     })
