@@ -169,6 +169,7 @@ export class SyncDownResponseBuilder {
         permissionData: SharedFolderPermissionData,
         options?: {
             encryptionKey?: Uint8Array
+            encryptionKeyType?: Records.RecordKeyType
             parentFolderUid?: Uint8Array
         }
     ) {
@@ -181,6 +182,8 @@ export class SyncDownResponseBuilder {
                 options?.encryptionKey ? options?.encryptionKey : this.auth.dataKey!,
                 true
             )
+        } else if (options.encryptionKeyType === Records.RecordKeyType.ENCRYPTED_BY_DATA_KEY_GCM) {
+            sharedFolderKey = await platform.aesGcmEncrypt(decryptedSharedFolderKey, options.encryptionKey)
         } else {
             // normally when a shared folder is shared to a team
             sharedFolderKey = platform.publicEncrypt(

@@ -457,6 +457,15 @@ export const processTeams = async (teams: NN<ITeam>[], storage: VaultStorage, de
                         unwrappedType: 'aes',
                     }
                     break
+                case Records.RecordKeyType.ENCRYPTED_BY_DATA_KEY_GCM:
+                    teamSharedFolderKeys[folderUid] = {
+                        data: folderKey.sharedFolderKey,
+                        dataId: folderUid,
+                        keyId: teamUid,
+                        encryptionType: 'gcm',
+                        unwrappedType: 'aes',
+                    }
+                    break
                 case Records.RecordKeyType.ENCRYPTED_BY_PUBLIC_KEY:
                     teamSharedFolderKeys[folderUid] = {
                         data: folderKey.sharedFolderKey,
@@ -1224,13 +1233,14 @@ const processKdFolderAccesses = async (
                     : folderAccess.accessType === Folder.AccessType.AT_TEAM
                       ? mapTeamKeyType(folderAccess.folderKey.encryptedKeyType, accessTypeUid)
                       : null
-            if (!keyInfo) continue
-            folderKeyMap[folderUid] = {
-                data: folderAccess.folderKey.encryptedKey,
-                dataId: folderUid,
-                keyId: keyInfo.keyId,
-                encryptionType: keyInfo.encryptionType,
-                unwrappedType: 'aes',
+            if (keyInfo) {
+                folderKeyMap[folderUid] = {
+                    data: folderAccess.folderKey.encryptedKey,
+                    dataId: folderUid,
+                    keyId: keyInfo.keyId,
+                    encryptionType: keyInfo.encryptionType,
+                    unwrappedType: 'aes',
+                }
             }
         }
         await storage.put({
