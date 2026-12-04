@@ -675,119 +675,136 @@ describe('Sync Down', () => {
             })
             expect(storage.addDependencies).toHaveBeenCalledWith({})
         })
-        it("saves the shared folder data when the user's team is added to the folder", async () => {
-            const sharedFolderData = {
-                name: 'a shared folder through team access',
+        it.each([
+            { label: 'RSA', keyType: Records.RecordKeyType.ENCRYPTED_BY_PUBLIC_KEY },
+            { label: 'AES-GCM', keyType: Records.RecordKeyType.ENCRYPTED_BY_DATA_KEY_GCM },
+        ])(
+            "saves the shared folder data when the user's team is added to the folder ($label key)",
+            async ({ keyType }) => {
+                const sharedFolderData = {
+                    name: 'a shared folder through team access',
+                }
+                const teamUid = platform.getRandomBytes(16)
+                const teamUidStr = webSafe64FromBytes(teamUid)
+                const decryptedTeamKey = platform.getRandomBytes(32)
+                const encryptedTeamKey = platform.publicEncrypt(
+                    decryptedTeamKey,
+                    platform.bytesToBase64(auth.privateKey!)
+                )
+                const decryptedTeamPrivateKeyPair = await platform.generateRSAKeyPair()
+                const encryptedTeamPrivateKey = await platform.aesCbcEncrypt(
+                    decryptedTeamPrivateKeyPair.privateKey,
+                    decryptedTeamKey,
+                    true
+                )
+                // encryptionKey makes the shared folder reachable only through the team (keyType NO_KEY)
+                const { sharedFolderUid, sharedFolder, sharedFolderKey } =
+                    await syncDownResponseBuilder.addSharedFolder(
+                        sharedFolderData,
+                        anotherUserA,
+                        {
+                            defaultCanEdit: false,
+                            defaultCanReshare: false,
+                            defaultManageUsers: false,
+                            defaultManageRecords: false,
+                        },
+                        {
+                            encryptionKey:
+                                keyType === Records.RecordKeyType.ENCRYPTED_BY_DATA_KEY_GCM
+                                    ? decryptedTeamKey
+                                    : decryptedTeamPrivateKeyPair.privateKey,
+                            encryptionKeyType: keyType,
+                        }
+                    )
+                const sharedFolderUidStr = webSafe64FromBytes(sharedFolderUid)
+                const team: Vault.ITeam = {
+                    teamUid,
+                    name: 'team name',
+                    removedSharedFolders: [],
+                    sharedFolderKeys: [
+                        {
+                            keyType,
+                            sharedFolderUid,
+                            sharedFolderKey,
+                        },
+                    ],
+                    teamKey: encryptedTeamKey,
+                    teamPrivateKey: encryptedTeamPrivateKey,
+                    teamKeyType: Records.RecordKeyType.ENCRYPTED_BY_PUBLIC_KEY,
+                    restrictEdit: false,
+                    restrictShare: false,
+                    restrictView: false,
+                }
+                const sharedFolderUser: Vault.ISharedFolderUser = {
+                    username: 'other user who owns the shared folder',
+                    accountUid: anotherUserA.accountUid,
+                    sharedFolderUid,
+                    manageRecords: true,
+                    manageUsers: true,
+                }
+                const sharedFolderTeam: Vault.ISharedFolderTeam = {
+                    name: sharedFolderData.name,
+                    manageUsers: false,
+                    manageRecords: false,
+                    teamUid,
+                    sharedFolderUid,
+                }
+                syncDownResponseBuilder.addTeam(team)
+                syncDownResponseBuilder.addSharedFolderUser(sharedFolderUser)
+                syncDownResponseBuilder.addSharedFolderTeam(sharedFolderTeam)
+                mockSyncDownCommand.mockResolvedValue(syncDownResponseBuilder.build())
+                await syncDown({
+                    auth,
+                    storage,
+                })
+                expect(storage.put).toHaveBeenCalledWith({
+                    kind: 'team',
+                    name: team.name,
+                    uid: webSafe64FromBytes(teamUid),
+                    restrictEdit: team.restrictEdit,
+                    restrictShare: team.restrictShare,
+                    restrictView: team.restrictView,
+                })
+                expect(storage.put).toHaveBeenCalledWith({
+                    kind: 'shared_folder',
+                    uid: webSafe64FromBytes(sharedFolderUid),
+                    data: sharedFolderData,
+                    name: sharedFolderData.name,
+                    revision: sharedFolder.revision,
+                    ownerUsername: sharedFolder.owner,
+                    ownerAccountUid: webSafe64FromBytes(sharedFolder.ownerAccountUid!),
+                    defaultCanEdit: sharedFolder.defaultCanEdit,
+                    defaultCanShare: sharedFolder.defaultCanReshare,
+                    defaultManageRecords: sharedFolder.defaultManageRecords,
+                    defaultManageUsers: sharedFolder.defaultManageUsers,
+                })
+                expect(storage.put).toHaveBeenCalledWith({
+                    kind: 'shared_folder_user',
+                    sharedFolderUid: webSafe64FromBytes(sharedFolderUid),
+                    accountUid: webSafe64FromBytes(sharedFolderUser.accountUid!),
+                    accountUsername: sharedFolderUser.username,
+                    manageRecords: sharedFolderUser.manageRecords,
+                    manageUsers: sharedFolderUser.manageUsers,
+                })
+                expect(storage.put).toHaveBeenCalledWith({
+                    kind: 'shared_folder_team',
+                    teamUid: teamUidStr,
+                    name: sharedFolderData.name,
+                    sharedFolderUid: sharedFolderUidStr,
+                    manageRecords: sharedFolderTeam.manageRecords,
+                    manageUsers: sharedFolderTeam.manageUsers,
+                })
+                expect(storage.addDependencies).toHaveBeenCalledWith({
+                    [teamUidStr]: new Set([
+                        {
+                            kind: 'shared_folder',
+                            parentUid: teamUidStr,
+                            uid: sharedFolderUidStr,
+                        },
+                    ]),
+                })
             }
-            const teamUid = platform.getRandomBytes(16)
-            const teamUidStr = webSafe64FromBytes(teamUid)
-            const decryptedTeamKey = platform.getRandomBytes(32)
-            const encryptedTeamKey = platform.publicEncrypt(decryptedTeamKey, platform.bytesToBase64(auth.privateKey!))
-            const decryptedTeamPrivateKeyPair = await platform.generateRSAKeyPair()
-            const encryptedTeamPrivateKey = await platform.aesCbcEncrypt(
-                decryptedTeamPrivateKeyPair.privateKey,
-                decryptedTeamKey,
-                true
-            )
-            const { sharedFolderUid, sharedFolder, sharedFolderKey } = await syncDownResponseBuilder.addSharedFolder(
-                sharedFolderData,
-                anotherUserA,
-                {
-                    defaultCanEdit: false,
-                    defaultCanReshare: false,
-                    defaultManageUsers: false,
-                    defaultManageRecords: false,
-                },
-                { encryptionKey: decryptedTeamPrivateKeyPair.privateKey }
-            )
-            const sharedFolderUidStr = webSafe64FromBytes(sharedFolderUid)
-            const team: Vault.ITeam = {
-                teamUid,
-                name: 'team name',
-                removedSharedFolders: [],
-                sharedFolderKeys: [
-                    {
-                        keyType: Records.RecordKeyType.ENCRYPTED_BY_PUBLIC_KEY,
-                        sharedFolderUid,
-                        sharedFolderKey,
-                    },
-                ],
-                teamKey: encryptedTeamKey,
-                teamPrivateKey: encryptedTeamPrivateKey,
-                teamKeyType: Records.RecordKeyType.ENCRYPTED_BY_PUBLIC_KEY,
-                restrictEdit: false,
-                restrictShare: false,
-                restrictView: false,
-            }
-            const sharedFolderUser: Vault.ISharedFolderUser = {
-                username: 'other user who owns the shared folder',
-                accountUid: anotherUserA.accountUid,
-                sharedFolderUid,
-                manageRecords: true,
-                manageUsers: true,
-            }
-            const sharedFolderTeam: Vault.ISharedFolderTeam = {
-                name: sharedFolderData.name,
-                manageUsers: false,
-                manageRecords: false,
-                teamUid,
-                sharedFolderUid,
-            }
-            syncDownResponseBuilder.addTeam(team)
-            syncDownResponseBuilder.addSharedFolderUser(sharedFolderUser)
-            syncDownResponseBuilder.addSharedFolderTeam(sharedFolderTeam)
-            mockSyncDownCommand.mockResolvedValue(syncDownResponseBuilder.build())
-            await syncDown({
-                auth,
-                storage,
-            })
-            expect(storage.put).toHaveBeenCalledWith({
-                kind: 'team',
-                name: team.name,
-                uid: webSafe64FromBytes(teamUid),
-                restrictEdit: team.restrictEdit,
-                restrictShare: team.restrictShare,
-                restrictView: team.restrictView,
-            })
-            expect(storage.put).toHaveBeenCalledWith({
-                kind: 'shared_folder',
-                uid: webSafe64FromBytes(sharedFolderUid),
-                data: sharedFolderData,
-                name: sharedFolderData.name,
-                revision: sharedFolder.revision,
-                ownerUsername: sharedFolder.owner,
-                ownerAccountUid: webSafe64FromBytes(sharedFolder.ownerAccountUid!),
-                defaultCanEdit: sharedFolder.defaultCanEdit,
-                defaultCanShare: sharedFolder.defaultCanReshare,
-                defaultManageRecords: sharedFolder.defaultManageRecords,
-                defaultManageUsers: sharedFolder.defaultManageUsers,
-            })
-            expect(storage.put).toHaveBeenCalledWith({
-                kind: 'shared_folder_user',
-                sharedFolderUid: webSafe64FromBytes(sharedFolderUid),
-                accountUid: webSafe64FromBytes(sharedFolderUser.accountUid!),
-                accountUsername: sharedFolderUser.username,
-                manageRecords: sharedFolderUser.manageRecords,
-                manageUsers: sharedFolderUser.manageUsers,
-            })
-            expect(storage.put).toHaveBeenCalledWith({
-                kind: 'shared_folder_team',
-                teamUid: teamUidStr,
-                name: sharedFolderData.name,
-                sharedFolderUid: sharedFolderUidStr,
-                manageRecords: sharedFolderTeam.manageRecords,
-                manageUsers: sharedFolderTeam.manageUsers,
-            })
-            expect(storage.addDependencies).toHaveBeenCalledWith({
-                [teamUidStr]: new Set([
-                    {
-                        kind: 'shared_folder',
-                        parentUid: teamUidStr,
-                        uid: sharedFolderUidStr,
-                    },
-                ]),
-            })
-        })
+        )
         it('saves the shared folder data when the folder data is updated', async () => {
             const sharedFolderData = {
                 name: 'an existing shared folder data updated',
