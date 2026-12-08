@@ -269,6 +269,8 @@ describe.each([
         const onCommandFailure = jest.fn()
         auth.options.onCommandFailure = onCommandFailure
         auth.options.onLowKdfIterations = report
+        const onEnrollment = jest.fn()
+        auth.options.onOfflinePasswordEnrollment = onEnrollment
         const first = loginResponse({ salt: new Uint8Array(16), iterations: 10000 })
         const second = loginResponse({ salt: new Uint8Array(16).fill(1), iterations: 999999 })
         executeRest
@@ -288,6 +290,7 @@ describe.each([
         await expect(auth.loginV3(payload)).resolves.toEqual({ result: LoginV3ResultEnum.NOT_LOGGED_IN })
         expect(report.mock.calls).toEqual([[10000], [999999], [10000]])
         expect(getPassword).not.toHaveBeenCalled()
+        expect(onEnrollment).not.toHaveBeenCalled()
         expect(deriveKey).toHaveBeenCalledTimes(1)
         expect(executeRest.mock.calls.map(([message]) => message.path)).toEqual([
             'authentication/start_login',
@@ -356,12 +359,18 @@ describe.each([
             const password = wrapPassword('test-password')
             const dataKey = new Uint8Array(32).fill(42)
             const encryptedDataKey = await createEncryptionParams(password, dataKey, 10000)
+            const clientKey = new Uint8Array(32).fill(15)
+            const encryptedClientKey = await platform.aesCbcEncrypt(clientKey, dataKey, true)
+            const onEnrollment = jest.fn()
+            auth.options.onOfflinePasswordEnrollment = onEnrollment
             const useAlternate = outcome === 'alternate'
             const registerLogin = jest.fn()
             const saveSessionParameters = jest.fn().mockResolvedValue(undefined)
             Object.assign(auth, { socket: { getIsConnected: () => true, registerLogin, onOpen: jest.fn() } })
             Object.assign(auth.options.sessionStorage!, { saveSessionParameters })
-            const loadSummary = jest.spyOn(auth, 'loadAccountSummary').mockResolvedValue(undefined)
+            const loadSummary = jest.spyOn(auth, 'loadAccountSummary').mockImplementation(async () => {
+                Object.assign(auth, { _accountSummary: { clientKey: encryptedClientKey } })
+            })
             const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {})
             loginSuccess.mockRestore()
             const approve = jest.fn().mockResolvedValue(true)
@@ -373,6 +382,15 @@ describe.each([
             if (outcome === 'default' || outcome === 'disabled') {
                 auth.options.enableLowKdfIterationUpgrade = outcome === 'default' ? undefined : false
             }
+            const response = loginResponse({
+                name: useAlternate ? 'alternate' : undefined,
+                salt: new Uint8Array(16),
+                iterations: 10000,
+            })
+            if (outcome === 'upgraded') {
+                jest.spyOn(auth, 'connect').mockResolvedValue(undefined)
+                executeRest.mockResolvedValueOnce(response)
+            }
             executeRest.mockResolvedValueOnce(
                 new Authentication.LoginResponse({
                     loginState: Authentication.LoginState.LOGGED_IN,
@@ -381,6 +399,7 @@ describe.each([
                             ? Authentication.SessionTokenType.RESTRICT
                             : Authentication.SessionTokenType.NO_RESTRICTION,
                     encryptedSessionToken: new Uint8Array([1]),
+                    accountUid: new Uint8Array([3]),
                     encryptedDataKey,
                     encryptedDataKeyType: Authentication.EncryptedDataKeyType.BY_PASSWORD,
                 })
@@ -395,18 +414,31 @@ describe.each([
                 })
             }
 
-            const response = loginResponse({
-                name: useAlternate ? 'alternate' : undefined,
-                salt: new Uint8Array(16),
-                iterations: 10000,
-            })
-            await auth.authHashLogin(response, 'test', password, useAlternate)
+            if (upgraded) {
+                await auth.loginV3({ username: 'test', password })
+            } else {
+                await auth.authHashLogin(response, 'test', password, useAlternate)
+            }
 
+            if (outcome === 'restricted' || useAlternate) {
+                expect(onEnrollment).not.toHaveBeenCalled()
+            } else {
+                expect(onEnrollment).toHaveBeenCalledTimes(1)
+                const [[enrollment]] = onEnrollment.mock.calls
+                expect(enrollment.iterations).toBe(upgraded ? 1000000 : 10000)
+                expect(enrollment.salt).toEqual(auth.options.salt)
+                if (upgraded) {
+                    const key = await platform.deriveKeyV2('data_key', password, enrollment.salt, enrollment.iterations)
+                    expect(Array.from(await platform.aesGcmDecrypt(enrollment.encryptedClientKey, key))).toEqual(
+                        Array.from(clientKey)
+                    )
+                }
+            }
             expect(onLowKdfIterations.mock.calls).toEqual(upgraded ? [[10000]] : [])
             expect(approve.mock.calls).toEqual(
                 upgraded || outcome === 'default' || outcome === 'disabled' ? [] : [[10000]]
             )
-            expect(executeRest).toHaveBeenCalledTimes(upgraded || outcome === 'failed' ? 2 : 1)
+            expect(executeRest).toHaveBeenCalledTimes(upgraded ? 3 : outcome === 'failed' ? 2 : 1)
             expect(auth.options.iterations).toBe(upgraded ? 1000000 : 10000)
             expect(saveSessionParameters).toHaveBeenCalledTimes(1)
             expect(saveSessionParameters).toHaveBeenCalledWith(
@@ -414,7 +446,7 @@ describe.each([
             )
             if (upgraded) {
                 expect(atUpgrade).toHaveBeenCalledWith(1, Array.from(dataKey), 'AQ')
-                const { path, data } = executeRest.mock.calls[1][0]
+                const { path, data } = executeRest.mock.calls[2][0]
                 expect(path).toBe('authentication/change_master_password')
                 expect(data.iterationsChange).toBe(true)
                 expect(new DataView(data.authVerifier.buffer, data.authVerifier.byteOffset).getUint32(0)).toBe(

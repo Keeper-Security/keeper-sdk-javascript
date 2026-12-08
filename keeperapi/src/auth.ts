@@ -1328,6 +1328,40 @@ export class Auth {
             loginResp.sessionTokenType === Authentication.SessionTokenType.NO_RESTRICTION &&
             loginResp.encryptedSessionToken.length > 0
         await this.loginSuccess(loginResp, password, salt, upgradeIterations)
+
+        const onEnrollment = this.options.onOfflinePasswordEnrollment
+        const { salt: finalSalt, iterations } = this.options
+        const { clientKey, sessionToken, accountUid } = this
+        if (
+            !onEnrollment ||
+            useAlternate ||
+            this.userType !== UserType.normal ||
+            loginResp.encryptedDataKeyType === Authentication.EncryptedDataKeyType.BY_ALTERNATE ||
+            loginResp.loginState !== Authentication.LoginState.LOGGED_IN ||
+            loginResp.sessionTokenType !== Authentication.SessionTokenType.NO_RESTRICTION ||
+            !sessionToken ||
+            !accountUid?.length ||
+            clientKey?.length !== 32 ||
+            !finalSalt ||
+            !iterations
+        ) {
+            return
+        }
+
+        try {
+            const wrappingKey = await platform.deriveKeyV2('data_key', password, finalSalt, iterations)
+            let encryptedClientKey: Uint8Array
+            try {
+                encryptedClientKey = await platform.aesGcmEncrypt(clientKey, wrappingKey)
+            } finally {
+                wrappingKey.fill(0)
+            }
+            if (this.sessionToken === sessionToken && this.clientKey === clientKey) {
+                await onEnrollment({ salt: finalSalt.slice(), iterations, encryptedClientKey })
+            }
+        } catch {
+            logger.warn('Signed in, but offline password enrollment could not be prepared')
+        }
     }
 
     async loginSuccess(

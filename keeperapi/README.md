@@ -55,6 +55,19 @@ Applications must stop verification on this error and must not retry with weaker
 parameters. Consumers must update their installed SDK to a version containing
 these exports; modifying a separate SDK checkout does not update an installed package.
 
+## Local vault context
+
+Use `createLocalVaultContext({ username, accountUid, clientKey })` to decrypt
+Keeper AES-256-GCM cache blobs with an already-unlocked client key. The caller
+must verify the cache belongs to the account and enforce its offline policies
+before creating the context. The SDK does not perform enrollment, unlock
+ceremonies, or storage in this API.
+
+The context is not an `Auth` instance and has no session token, socket, or API
+request methods. Call `close()` at logout to clear its private key copy and
+prevent further decryption. The caller owns the lifetime of its own key and of
+plaintext already returned. To go online, authenticate separately.
+
 ## Local development
 
 From the `keeperapi/` directory:

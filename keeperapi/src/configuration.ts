@@ -4,9 +4,15 @@ import TwoFactorExpiration = Authentication.TwoFactorExpiration
 import TwoFactorPushType = Authentication.TwoFactorPushType
 import TwoFactorChannelType = Authentication.TwoFactorChannelType
 import { KeyWrapper } from './platform'
-import { SessionParams } from './auth'
+import type { SessionParams } from './auth'
 
 export type KeeperHost = KeeperEnvironment | string
+
+export interface OfflinePasswordEnrollment {
+    salt: Uint8Array
+    iterations: number
+    encryptedClientKey: Uint8Array
+}
 
 export interface ClientConfiguration {
     authUI?: AuthUI
@@ -28,6 +34,8 @@ export interface ClientConfiguration {
     onLowKdfIterations?: (iterations: number) => boolean | Promise<boolean>
     /** Require user approval below 1,000,000 iterations and upgrade eligible accounts after sign-in. */
     enableLowKdfIterationUpgrade?: boolean
+    /** Receives a password-encrypted client key after an unrestricted master-password login. */
+    onOfflinePasswordEnrollment?: (enrollment: OfflinePasswordEnrollment) => void | Promise<void>
     iterations?: number
     salt?: Uint8Array
     useHpkeForTransmissionKey?: boolean
