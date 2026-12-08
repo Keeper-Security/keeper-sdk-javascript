@@ -6,11 +6,13 @@ import {
     generateTransmissionKey,
     generateHpkeTransmissionKey,
     getKeeperRouterUrl,
+    parseRouterUrl,
     getKeeperUrl,
     isTwoFactorResultCode,
     normal64Bytes,
     webSafe64FromBytes,
 } from './utils'
+import { getMlKemVariantByKeyLength } from './qrc'
 import { logger, isLevelEnabled, formatProto } from './log'
 import {
     RestMessage,
@@ -23,7 +25,7 @@ import {
     registerDeviceInRegionMessage,
     updateDeviceMessage,
 } from './restMessages'
-import { ClientConfigurationInternal, TransmissionKey } from './configuration'
+import { ClientConfigurationInternal, ServerPublicKey, TransmissionKey } from './configuration'
 import ApiRequestPayload = Authentication.ApiRequestPayload
 import ApiRequest = Authentication.ApiRequest
 import IDeviceResponse = Authentication.IDeviceResponse
@@ -33,6 +35,39 @@ import WssConnectionRequest = Push.WssConnectionRequest
 import SsoCloudResponse = SsoCloud.SsoCloudResponse
 import { KeeperHttpResponse, RestCommand } from './commands'
 import { AllowedEcKeyIds, AllowedMlKemKeyIds, isAllowedEcKeyId, isAllowedMlKemKeyId } from './transmissionKeys'
+
+export type SelfManagedErrorCode =
+    | 'server_redirect_refused'
+    | 'server_key_changed'
+    | 'server_unreachable'
+    | 'server_key_invalid'
+    | 'fingerprint_mismatch'
+
+const SELF_MANAGED_TEXT: Record<SelfManagedErrorCode, (host?: string) => string> = {
+    server_redirect_refused: () =>
+        "Your organization's Keeper server asked this app to use another server. The app does not follow it. Contact your administrator.",
+    server_key_changed: () => 'The server key changed. Contact your administrator.',
+    server_unreachable: (host) => `Cannot connect to ${host}. Check your network, then try again.`,
+    server_key_invalid: () => 'The server sent a key that this app cannot use. Contact your administrator.',
+    fingerprint_mismatch: () =>
+        'The server key does not match the key that your administrator set. Contact your administrator.',
+}
+
+/** Error of a self-managed server. Callers match `code`, not the text. `detail` holds diagnostic data. */
+export class SelfManagedError extends Error {
+    constructor(
+        public readonly code: SelfManagedErrorCode,
+        public readonly detail?: Record<string, unknown>,
+        host?: string
+    ) {
+        super(
+            code === 'server_key_changed' && typeof detail?.fingerprint === 'string'
+                ? `The server key changed. Confirm the new fingerprint: ${detail.fingerprint}`
+                : SELF_MANAGED_TEXT[code](host)
+        )
+        this.name = 'SelfManagedError'
+    }
+}
 
 export type ExecuteRestOptions = {
     skipRegionRedirect?: boolean
@@ -58,12 +93,32 @@ export class KeeperEndpoint {
         if (options.locale) {
             this.locale = options.locale
         }
-        if (options.useHpkeForTransmissionKey && options.deviceConfig.useHpkeTransmission !== false) {
+        // The HPKE flag is fixed here. A change after register_device gives a 500 error.
+        // A self-managed server uses QRC only with its own ML-KEM key. The cached cloud flag does not apply.
+        const useQrc = options.serverPublicKey
+            ? !!options.serverPublicKey.mlKemKey
+            : options.deviceConfig.useHpkeTransmission !== false
+        if (options.useHpkeForTransmissionKey && useQrc) {
             this.useHpkeForTransmissionKey = true
         }
     }
 
     async getTransmissionKey(): Promise<TransmissionKey> {
+        const custom = this.options.serverPublicKey
+        if (custom) {
+            if (!this._transmissionKey) {
+                const key = platform.getRandomBytes(32)
+                this._transmissionKey = {
+                    ecKeyId: custom.id,
+                    key,
+                    ecEncryptedKey: await platform.publicEncryptEC(key, custom.key),
+                    mlKemKeyId: custom.mlKemId ?? 0, // 0: the key has no ML-KEM key
+                    serverEcPublicKey: custom.key,
+                    serverMlKemPublicKey: custom.mlKemKey,
+                }
+            }
+            return this._transmissionKey
+        }
         const DEFAULT_PROD_EC_KEY_ID = 10
         const DEFAULT_PROD_ML_KEM_KEY_ID = 136
         const deviceConfigTransmissionKeyId = this.options.deviceConfig.transmissionKeyId || DEFAULT_PROD_EC_KEY_ID
@@ -123,6 +178,7 @@ export class KeeperEndpoint {
                 if (!(e instanceof Error)) throw e
                 let errorObj = JSON.parse(e.message)
                 if (errorObj.error === 'region_redirect') {
+                    if (this.options.serverPublicKey) throw new SelfManagedError('server_redirect_refused')
                     this.options.host = errorObj.region_host
                     logger.debug(`Redirecting to ${this.options.host}`)
                 } else {
@@ -211,7 +267,10 @@ export class KeeperEndpoint {
             TransmissionKey: platform.bytesToBase64(transmissionKey.ecEncryptedKey),
             Authorization: `KeeperUser ${platform.bytesToBase64(encryptedSessionToken)}`,
         }
-        const url = getKeeperRouterUrl(this.options.host, message.path)
+        const url = getKeeperRouterUrl(this.options.host, message.path, {
+            selfManaged: !!this.options.serverPublicKey,
+            routerUrl: this.options.serverPublicKey?.routerUrl,
+        })
         const requestId = url.substring(url.lastIndexOf('/') + 1)
         if (isLevelEnabled('debug')) {
             logger.debug(...formatProto(`→ ${url}`, (message as { data?: unknown }).data))
@@ -256,6 +315,7 @@ export class KeeperEndpoint {
         options?: ExecuteRestOptions
     ): Promise<TOut | void> {
         this._transmissionKey = await this.getTransmissionKey()
+        let serverKeyRefetched = false
         while (true) {
             const payload = 'toBytes' in message ? message.toBytes() : new Uint8Array()
             const apiVersion = message.apiVersion || 0
@@ -311,10 +371,38 @@ export class KeeperEndpoint {
                 return
             } catch {
                 const errorMessage = platform.bytesToString(response.data.slice(0, 1000))
+                let customKeyError: Error | undefined
                 try {
                     const errorObj: KeeperError = JSON.parse(errorMessage)
                     switch (errorObj.error) {
                         case 'key':
+                            if (this.options.serverPublicKey) {
+                                // Refetch the key once. Without a pinned fingerprint the key is adopted and the request is retried.
+                                if (!serverKeyRefetched) {
+                                    serverKeyRefetched = true
+                                    try {
+                                        const oldKey = this.options.serverPublicKey
+                                        const found = await discoverServerPublicKey(this.options.host)
+                                        if (!isSameServerKey(oldKey, found)) {
+                                            if (oldKey.fingerprint) {
+                                                // A pinned key is never replaced here. Any change is an error.
+                                                // The caller shows the new fingerprint and confirms it.
+                                                customKeyError = new SelfManagedError('server_key_changed', {
+                                                    key_id: errorObj.key_id,
+                                                    keyId: found.id,
+                                                    fingerprint: found.fingerprint,
+                                                })
+                                                break
+                                            }
+                                            // An unpinned key is adopted. A key without ML-KEM key selects EC only.
+                                            await this.useServerPublicKey(found)
+                                            continue
+                                        }
+                                    } catch {}
+                                }
+                                customKeyError = new SelfManagedError('server_key_changed', { key_id: errorObj.key_id })
+                                break
+                            }
                             let newEcKeyId: AllowedEcKeyIds
                             let newMlKemKeyId: AllowedMlKemKeyIds
                             let disableHpke = false
@@ -348,6 +436,10 @@ export class KeeperEndpoint {
                             await this.updateTransmissionKey(newEcKeyId, newMlKemKeyId)
                             continue
                         case 'region_redirect':
+                            if (this.options.serverPublicKey) {
+                                customKeyError = new SelfManagedError('server_redirect_refused')
+                                break
+                            }
                             if (options?.skipRegionRedirect) {
                                 throw new Error('region_redirect')
                             }
@@ -371,10 +463,15 @@ export class KeeperEndpoint {
                         }
                     }
                     if (this.options.onCommandFailure) {
-                        this.options.onCommandFailure({ ...errorObj, ...{ path: message.path } })
+                        // A self-managed key error reports its own text, not the raw server body ("key").
+                        this.options.onCommandFailure({
+                            ...errorObj,
+                            ...(customKeyError ? { message: customKeyError.message } : {}),
+                            ...{ path: message.path },
+                        })
                     }
                 } catch {}
-                throw new Error(errorMessage)
+                throw customKeyError ?? new Error(errorMessage)
             }
         }
     }
@@ -433,6 +530,14 @@ export class KeeperEndpoint {
         })
     }
 
+    private async useServerPublicKey(key: ServerPublicKey) {
+        this.options.serverPublicKey = key
+        // A server key without an ML-KEM key uses the EC path. The flag is not set to true again.
+        if (!key.mlKemKey) this.useHpkeForTransmissionKey = false
+        this._transmissionKey = undefined
+        this._transmissionKey = await this.getTransmissionKey()
+    }
+
     async decryptPushMessage(pushMessageData: Uint8Array): Promise<WssClientResponse> {
         this._transmissionKey = await this.getTransmissionKey()
         const decryptedPushMessage = await platform.aesGcmDecrypt(pushMessageData, this._transmissionKey.key)
@@ -450,7 +555,10 @@ export class KeeperEndpoint {
         const encryptedSessionToken = await platform.aesGcmEncrypt(sessionTokenBytes, transmissionKey.key)
         const authorization = `KeeperUser ${webSafe64FromBytes(encryptedSessionToken)}`
         const transmissionKeyParam = webSafe64FromBytes(transmissionKey.ecEncryptedKey)
-        const httpUrl = getKeeperRouterUrl(this.options.host, 'api/user/client')
+        const httpUrl = getKeeperRouterUrl(this.options.host, 'api/user/client', {
+            selfManaged: !!this.options.serverPublicKey,
+            routerUrl: this.options.serverPublicKey?.routerUrl,
+        })
         const wssUrl = httpUrl.replace(/^http/, 'ws')
         return (
             `${wssUrl}?Authorization=${encodeURIComponent(authorization)}` +
@@ -603,6 +711,75 @@ export async function prepareApiRequest({
 export async function decryptCloudSsoResponse(cloudResponseToken: string, key: Uint8Array): Promise<SsoCloudResponse> {
     const decryptedData = await platform.aesGcmDecrypt(normal64Bytes(cloudResponseToken), key)
     return SsoCloudResponse.decode(decryptedData)
+}
+
+function isSameServerKey(a: ServerPublicKey, b: ServerPublicKey): boolean {
+    const same = (x?: Uint8Array, y?: Uint8Array) =>
+        (!x && !y) || (!!x && !!y && x.length === y.length && x.every((v, i) => v === y[i]))
+    return a.id === b.id && a.mlKemId === b.mlKemId && same(a.key, b.key) && same(a.mlKemKey, b.mlKemKey)
+}
+
+/**
+ * Reads the optional ML-KEM key of a server key reply. A missing or invalid key leaves the EC key alone.
+ */
+function parseMlKemKey(body: any): Pick<ServerPublicKey, 'mlKemId' | 'mlKemKey'> {
+    if (body.mlKemPublicKeyId === undefined && body.mlKemPublicKey === undefined) return {}
+    try {
+        const id = body.mlKemPublicKeyId
+        if (typeof id !== 'number' || !Number.isInteger(id) || id < 100 || typeof body.mlKemPublicKey !== 'string') {
+            throw new Error('mlKemPublicKeyId must be an integer of 100 or more, and mlKemPublicKey must be a string')
+        }
+        const mlKemKey = normal64Bytes(body.mlKemPublicKey)
+        getMlKemVariantByKeyLength(mlKemKey.length) // throws for a length that is not ML-KEM-768 or ML-KEM-1024
+        return { mlKemId: id, mlKemKey }
+    } catch (e) {
+        logger.warn(`Ignoring the ML-KEM key of the server: ${(e as Error).message}`)
+        return {}
+    }
+}
+
+/**
+ * Fetches the transmission public key of a self-managed server (unauthenticated).
+ * The reply may also hold an ML-KEM key (QRC). An invalid ML-KEM key is ignored and the EC key stays.
+ * Throws if the key is malformed or `expectedFingerprint` does not match.
+ * The caller must store the key and confirm the fingerprint with the user.
+ */
+export async function discoverServerPublicKey(host: string, expectedFingerprint?: string): Promise<ServerPublicKey> {
+    const url = getKeeperUrl(host, 'server_public_key')
+    const response = await platform.get(url, {})
+    if (response.statusCode !== 200) {
+        throw new SelfManagedError('server_unreachable', { statusCode: response.statusCode }, host)
+    }
+    const body = JSON.parse(platform.bytesToString(response.data))
+    const key = normal64Bytes(String(body.serverPublicKey))
+    if (typeof body.serverPublicKeyId !== 'number') {
+        throw new SelfManagedError('server_key_invalid', { reason: 'no key id' })
+    }
+    if (key.length !== 65 || key[0] !== 0x04) {
+        throw new SelfManagedError('server_key_invalid', { reason: 'key must be 65 bytes and start with 0x04' })
+    }
+    const fingerprint = 'SHA256:' + platform.bytesToBase64(await platform.sha256(key)).replace(/=+$/, '')
+    if (expectedFingerprint && expectedFingerprint !== fingerprint) {
+        throw new SelfManagedError('fingerprint_mismatch', { expected: expectedFingerprint, actual: fingerprint })
+    }
+    // routerUrl is optional and has TLS protection only. An invalid value is ignored.
+    const routerUrl = parseRouterUrl(body.routerUrl)
+    if (body.routerUrl !== undefined && !routerUrl) logger.warn('Ignoring invalid routerUrl in the server key reply')
+    const features = parseServerFeatures(body.features)
+    return {
+        id: body.serverPublicKeyId,
+        key,
+        fingerprint,
+        ...(routerUrl && { routerUrl }),
+        ...(features && { features }),
+        ...parseMlKemKey(body),
+    }
+}
+
+// Keeps the boolean entries of a plain object. Returns undefined for any other value.
+function parseServerFeatures(value: unknown): Record<string, boolean> | undefined {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+    return Object.fromEntries(Object.entries(value).filter(([, v]) => typeof v === 'boolean'))
 }
 
 export enum KeeperEnvironment {
