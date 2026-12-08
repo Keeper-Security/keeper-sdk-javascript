@@ -249,7 +249,12 @@ export type DBWSecurityData = {
 export type DSecurityScoreData = {
     kind: 'security_score_data'
     uid: string
-    data: any
+    data: {
+        padding: string
+        password: string
+        score: number
+        version?: number
+    }
     revision: number
 }
 
