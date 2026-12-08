@@ -4,9 +4,34 @@ import TwoFactorExpiration = Authentication.TwoFactorExpiration
 import TwoFactorPushType = Authentication.TwoFactorPushType
 import TwoFactorChannelType = Authentication.TwoFactorChannelType
 import { KeyWrapper } from './platform'
-import { SessionParams } from './auth'
+import type { Auth, SessionParams } from './auth'
 
 export type KeeperHost = KeeperEnvironment | string
+
+export interface OfflinePasswordEnrollment {
+    /** The server-provided salt name (`Master` or `alternate`), when present. */
+    name?: string
+    uid?: Uint8Array
+    algorithm?: number
+    salt: Uint8Array
+    iterations: number
+    encryptedClientKey: Uint8Array
+}
+
+export interface OfflineAccess {
+    /**
+     * Reports whether a password with these given parameters is already enrolled for offline access.
+     * Lets us skip deriving the wrapped client key every login (potentially 1_000_000 iterations).
+     */
+    hasPasswordEnrollment(
+        auth: Auth,
+        password: Pick<OfflinePasswordEnrollment, 'uid' | 'salt' | 'iterations'>
+    ): Promise<boolean>
+    /**
+     * Receives a password-encrypted client key after a password login, master or alternate.
+     */
+    savePasswordEnrollment(auth: Auth, enrollment: OfflinePasswordEnrollment): void | Promise<void>
+}
 
 export interface ClientConfiguration {
     authUI?: AuthUI
@@ -28,6 +53,7 @@ export interface ClientConfiguration {
     onLowKdfIterations?: (iterations: number) => boolean | Promise<boolean>
     /** Require user approval below 1,000,000 iterations and upgrade eligible accounts after sign-in. */
     enableLowKdfIterationUpgrade?: boolean
+    offlineAccess?: OfflineAccess
     iterations?: number
     salt?: Uint8Array
     useHpkeForTransmissionKey?: boolean
