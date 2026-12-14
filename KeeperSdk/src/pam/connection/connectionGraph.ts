@@ -41,7 +41,6 @@ export function decodeGraphContent(content: Uint8Array | null | undefined): PamG
     return isPlainObject(parsed) ? parsed : undefined
 }
 
-
 export function buildPamLinkGraphState(entries: GraphSync.IGraphSyncDataPlus[]): PamLinkGraphState {
     const pathMeta = new Map<string, PamGraphContent>()
     const legacyMeta = new Map<string, PamGraphContent>()
@@ -101,7 +100,6 @@ export async function loadPamLinkGraphState(auth: Auth, configurationUid: string
     return buildPamLinkGraphState(entries)
 }
 
-
 export function mergeAllowedSettings(target: PamGraphContent, changes: Record<string, boolean | null>): boolean {
     let dirty = false
     for (const [key, value] of Object.entries(changes)) {
@@ -128,7 +126,6 @@ export function buildConfigurationMeta(
     content.allowedSettings = allowedSettings
     return { content, dirty }
 }
-
 
 export function buildResourceMeta(
     existing: PamGraphContent | undefined,

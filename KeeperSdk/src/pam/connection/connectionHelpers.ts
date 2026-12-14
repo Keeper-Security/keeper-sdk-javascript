@@ -59,6 +59,16 @@ export function validateConnectionInput(input: PamConnectionEditInput): void {
             ResultCodes.PAM_CONNECTION_PORT_INVALID
         )
     }
+    if ((input.protocol !== undefined || input.connectionsOverridePort !== undefined) && input.connections !== 'on') {
+        const options = [
+            input.protocol !== undefined ? 'protocol' : undefined,
+            input.connectionsOverridePort !== undefined ? 'connectionsOverridePort' : undefined,
+        ].filter(Boolean)
+        throw new KeeperSdkError(
+            `${options.join(' and ')} must be used with connections=on in the same call.`,
+            ResultCodes.PAM_CONNECTION_SETTINGS_INVALID
+        )
+    }
 }
 
 export function getCachedConfigurationUid(storage: InMemoryStorage, recordUid: string): string | undefined {

@@ -41,6 +41,13 @@ export async function editPamConnection(
             ResultCodes.PAM_CONNECTION_CONFIGURATION_INVALID
         )
     }
+    if (recordType === 'pamRemoteBrowser' && input.typescriptRecording !== undefined) {
+        throw new KeeperSdkError(
+            'typescriptRecording is not supported for pamRemoteBrowser records. ' +
+                'For browser session recording, use editPamRbi with connectionsRecording instead.',
+            ResultCodes.PAM_CONNECTION_SETTINGS_INVALID
+        )
+    }
     const configuration = await resolveConfiguration(auth, storage, record, input)
     if (!configuration) {
         throw new KeeperSdkError(
@@ -107,14 +114,6 @@ export async function editPamConnection(
             }
         }
     } else {
-        if (
-            (input.protocol !== undefined || input.connectionsOverridePort !== undefined) &&
-            input.connections !== 'on'
-        ) {
-            warnings.push(
-                'Connection protocol and override port can only be set when connections are enabled with connections=on.'
-            )
-        }
         const modified = applyResourceRecordSettings(record, input)
         if (modified.changed) {
             recordUpdated = await persistResourceRecord(auth, storage, record, modified.data)
