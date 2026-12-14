@@ -20,6 +20,8 @@ import {
     resolvePamUserUid,
     validateConnectionInput,
 } from './connectionHelpers'
+import { buildConfigurationMeta, loadPamLinkGraphState, mergeAclContent, PAM_GRAPH_META_PATH } from './connectionGraph'
+import type { PamGraphContent } from './connectionGraph'
 import type { PamConnectionEditInput, PamConnectionEditResult } from './connectionTypes'
 
 export async function editPamConnection(
@@ -86,18 +88,23 @@ export async function editPamConnection(
     }
 
     if (isConnectionConfig(record)) {
-        const allowedSettings = makeAllowedSettings(input)
-        if (Object.keys(allowedSettings).length > 0) {
-            const configurationRef = ref(record.uid, GraphSync.RefType.RFT_PAM_NETWORK)
-            graphData.push({
-                type: GraphSync.GraphSyncDataType.GSE_DATA,
-                ref: configurationRef,
-                parentRef: configurationRef,
-                content: platform.stringToBytes(JSON.stringify({ allowedSettings })),
-                path: 'meta',
-            })
-            await addGraphData()
-            dagUpdated = true
+        const changes = makeAllowedSettings(input)
+        if (Object.keys(changes).length > 0) {
+            // A direct DAG write replaces the whole `meta` edge, so merge into the current content.
+            const graph = await loadPamLinkGraphState(auth, record.uid)
+            const { content, dirty } = buildConfigurationMeta(graph.meta.get(record.uid), changes)
+            if (dirty) {
+                const configurationRef = ref(record.uid, GraphSync.RefType.RFT_PAM_NETWORK)
+                graphData.push({
+                    type: GraphSync.GraphSyncDataType.GSE_DATA,
+                    ref: configurationRef,
+                    parentRef: configurationRef,
+                    content: platform.stringToBytes(JSON.stringify(content)),
+                    path: PAM_GRAPH_META_PATH,
+                })
+                await addGraphData()
+                dagUpdated = true
+            }
         }
     } else {
         if (
@@ -113,33 +120,50 @@ export async function editPamConnection(
             recordUpdated = await persistResourceRecord(auth, storage, record, modified.data)
         }
 
+        // Direct DAG writes replace whole edges, so read the current state and merge into it.
+        const graph = await loadPamLinkGraphState(auth, configuration.uid)
         const configurationRef = ref(configuration.uid, GraphSync.RefType.RFT_PAM_NETWORK)
         const resourceRef = ref(record.uid, refType(recordType))
         graphData.push({ type: GraphSync.GraphSyncDataType.GSE_LINK, ref: resourceRef, parentRef: configurationRef })
-        const resourceMeta = makeResourceMetaBytes(input, recordType)
-        if (resourceMeta) {
+
+        const setLaunch = !!launchUid && supportsUserLinks
+        const setAdmin = !!adminUid && supportsUserLinks
+        // The Vault reads the launch credential from the ACL only on v1 meta, so upgrade meta when setting it.
+        const resourceMetaBytes = makeResourceMetaBytes(input, recordType, graph.meta.get(record.uid), setLaunch)
+        if (resourceMetaBytes) {
             graphData.push({
                 type: GraphSync.GraphSyncDataType.GSE_DATA,
                 ref: resourceRef,
                 parentRef: resourceRef,
-                content: resourceMeta,
-                path: 'meta',
+                content: resourceMetaBytes,
+                path: PAM_GRAPH_META_PATH,
             })
         }
-        if (adminUid && supportsUserLinks) {
-            graphData.push({
-                type: GraphSync.GraphSyncDataType.GSE_ACL,
-                ref: ref(adminUid, GraphSync.RefType.RFT_PAM_USER),
-                parentRef: resourceRef,
-                content: platform.stringToBytes(JSON.stringify({ is_admin: true, belongs_to: true })),
-            })
+
+        const currentAcl = graph.acl.get(record.uid) ?? new Map<string, PamGraphContent>()
+        const aclUpdates = new Map<string, PamGraphContent>()
+        if (setLaunch) {
+            // A resource has a single launch credential: clear the flag from every other user.
+            for (const [userUid, content] of currentAcl) {
+                if (userUid === launchUid || !content.is_launch_credential) continue
+                const cleared = { ...content }
+                delete cleared.is_launch_credential
+                aclUpdates.set(userUid, cleared)
+            }
         }
-        if (launchUid && supportsUserLinks) {
+        const applyAcl = (userUid: string, changes: PamGraphContent) => {
+            const merged = mergeAclContent(aclUpdates.get(userUid) ?? currentAcl.get(userUid), changes)
+            if (merged) aclUpdates.set(userUid, merged)
+        }
+        // Existing ACL flags (e.g. belongs_to on a rotation target) are kept by the merge, not forced here.
+        if (setAdmin) applyAcl(adminUid!, { is_admin: true })
+        if (setLaunch) applyAcl(launchUid!, { is_launch_credential: true })
+        for (const [userUid, content] of aclUpdates) {
             graphData.push({
                 type: GraphSync.GraphSyncDataType.GSE_ACL,
-                ref: ref(launchUid, GraphSync.RefType.RFT_PAM_USER),
+                ref: ref(userUid, GraphSync.RefType.RFT_PAM_USER),
                 parentRef: resourceRef,
-                content: platform.stringToBytes(JSON.stringify({ is_admin: true, belongs_to: true })),
+                content: platform.stringToBytes(JSON.stringify(content)),
             })
         }
         await addGraphData()

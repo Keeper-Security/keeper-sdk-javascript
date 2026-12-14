@@ -11,6 +11,8 @@ import {
     PAM_CONNECTION_RESOURCE_TYPES,
 } from './connectionConstants'
 import type { PamConnectionEditInput, PamConnectionSetting } from './connectionTypes'
+import { buildResourceMeta } from './connectionGraph'
+import type { PamGraphContent } from './connectionGraph'
 
 export function resolveConnectionRecord(storage: InMemoryStorage, identifier: string): DRecord | undefined {
     const direct = storage.getByUid<DRecord>(VaultObjectKind.Record, identifier)
@@ -172,11 +174,29 @@ export function makeAllowedSettings(input: PamConnectionEditInput): Record<strin
     return allowed
 }
 
-export function makeResourceMetaBytes(input: PamConnectionEditInput, recordType: string): Uint8Array | undefined {
-    const allowedSettings = makeAllowedSettings(input)
-    if (Object.keys(allowedSettings).length === 0) return undefined
-    const settingsName = recordType === 'pamRemoteBrowser' ? 'pamRemoteBrowserSettings' : 'allowedSettings'
-    return new TextEncoder().encode(JSON.stringify({ [settingsName]: allowedSettings }))
+/** Name of the allowed-settings object inside a resource's DAG `meta` edge. */
+export function resourceSettingsName(recordType: string): string {
+    return recordType === 'pamRemoteBrowser' ? 'pamRemoteBrowserSettings' : 'allowedSettings'
+}
+
+/**
+ * Builds the resource `meta` payload by merging the requested settings into the
+ * existing meta content. A direct DAG write replaces the whole edge, so the
+ * existing content must be passed in to keep settings that are not being changed.
+ * Pass requireV1Meta when setting a launch credential: the Vault reads it from the
+ * ACL only on v1 meta, so the edge is upgraded even with no setting changes.
+ * Returns undefined when nothing would change.
+ */
+export function makeResourceMetaBytes(
+    input: PamConnectionEditInput,
+    recordType: string,
+    existingMeta?: PamGraphContent,
+    requireV1Meta = false
+): Uint8Array | undefined {
+    const changes = makeAllowedSettings(input)
+    if (Object.keys(changes).length === 0 && !requireV1Meta) return undefined
+    const { content, dirty } = buildResourceMeta(existingMeta, resourceSettingsName(recordType), changes)
+    return dirty ? platform.stringToBytes(JSON.stringify(content)) : undefined
 }
 
 export function recordUidBytes(uid: string): Uint8Array {
