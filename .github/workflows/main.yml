@@ -52,6 +52,27 @@ jobs:
         run: npm run format:check
         working-directory: ./KeeperSdk
 
+      # The unit tests run the SDK source against the local keeperapi built above.
+      - name: SDK - Link Local Lib
+        run: npm run link-local
+        working-directory: ./KeeperSdk
+
+      - name: Unit Tests - Install
+        run: npm ci
+        working-directory: ./unit-test
+
+      - name: Unit Tests - Check Formatting
+        run: npm run format:check
+        working-directory: ./unit-test
+
+      - name: Unit Tests - Check Types
+        run: npm run types:ci
+        working-directory: ./unit-test
+
+      - name: Unit Tests - Run
+        run: npm test
+        working-directory: ./unit-test
+
       - name: Examples (node) - Installation
         run: npm run link-local
         working-directory: ./examples/print-vault-node
