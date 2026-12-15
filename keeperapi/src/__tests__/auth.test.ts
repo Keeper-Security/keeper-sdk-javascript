@@ -8,22 +8,25 @@ import {
     decryptEncryptionParams,
     InvalidKdfParametersError,
     LoginV3ResultEnum,
+    UserType,
     validateKdfParameters,
 } from '../auth'
 import { browserPlatform } from '../browser/platform'
+import { unwrapClientKey } from '../offline'
+import type { OfflinePasswordEnrollment } from '../configuration'
 import { KeeperEnvironment } from '../endpoint'
 import { logger } from '../log'
 import { nodePlatform } from '../node/platform'
-import { connectPlatform, platform } from '../platform'
+import { connectPlatform, KeyWrapper, platform } from '../platform'
 import { Authentication } from '../proto'
 import { wrapPassword } from '../utils'
 
-function loginResponse(salt: Authentication.ISalt) {
+function loginResponse(...salt: Authentication.ISalt[]) {
     return Object.assign(
         new Authentication.LoginResponse({
             loginState: Authentication.LoginState.REQUIRES_AUTH_HASH,
             encryptedLoginToken: new Uint8Array([1, 2, 3]),
-            salt: [salt],
+            salt,
         }),
         { keysInfo: new Authentication.KeysInfo() }
     )
@@ -437,6 +440,110 @@ describe.each([
             waitForTwoFactorCode: jest.fn(),
         }
     }
+})
+
+describe('offline password enrollment', () => {
+    const { EncryptedDataKeyType, LoginState, LoginType, SessionTokenType } = Authentication
+    const master = new Authentication.Salt({ salt: new Uint8Array(16).fill(7), iterations: 10000 })
+    const dataKey = new Uint8Array(32).fill(42)
+    const clientKey = new Uint8Array(32).fill(15)
+
+    let auth: Auth
+    let password: KeyWrapper
+    let executeRest: jest.SpyInstance
+    let hasPasswordEnrollment: jest.Mock
+    let savePasswordEnrollment: jest.Mock<void, [Auth, OfflinePasswordEnrollment]>
+
+    beforeEach(() => {
+        connectPlatform(nodePlatform)
+        password = wrapPassword('test-password')
+        hasPasswordEnrollment = jest.fn().mockResolvedValue(false)
+        savePasswordEnrollment = jest.fn()
+        auth = new Auth({
+            host: KeeperEnvironment.DEV,
+            clientVersion: 'ec17.0.0',
+            deviceConfig: { deviceToken: new Uint8Array([1]) },
+            offlineAccess: { hasPasswordEnrollment, savePasswordEnrollment },
+        })
+        Object.assign(auth, { socket: { getIsConnected: () => true, registerLogin: jest.fn(), onOpen: jest.fn() } })
+        executeRest = jest.spyOn(auth, 'executeRest').mockRejectedValue(new Error('Unexpected REST request'))
+    })
+
+    afterEach(() => jest.restoreAllMocks())
+
+    async function mockPasswordLogin(
+        { encryptedDataKey, ...response }: Authentication.ILoginResponse = {},
+        salts: Authentication.ISalt[] = [master]
+    ) {
+        executeRest
+            .mockResolvedValueOnce(loginResponse(...salts))
+            .mockResolvedValueOnce(
+                new Authentication.LoginResponse({
+                    loginState: LoginState.LOGGED_IN,
+                    sessionTokenType: SessionTokenType.NO_RESTRICTION,
+                    encryptedSessionToken: new Uint8Array([1]),
+                    encryptedDataKeyType: EncryptedDataKeyType.BY_PASSWORD,
+                    encryptedDataKey:
+                        encryptedDataKey ?? (await createEncryptionParams(password, dataKey, master.iterations)),
+                    ...response,
+                })
+            )
+            .mockResolvedValueOnce({ clientKey: await platform.aesCbcEncrypt(clientKey, dataKey, true) })
+    }
+
+    it('saves a client key that unlocks with the upgraded KDF parameters', async () => {
+        auth.options.enableLowKdfIterationUpgrade = true
+        auth.options.onLowKdfIterations = async () => true
+        await mockPasswordLogin()
+        executeRest.mockResolvedValueOnce({ encryptedSessionToken: new Uint8Array([2]) })
+
+        await auth.loginV3({ username: 'test', password })
+
+        expect(savePasswordEnrollment).toHaveBeenCalledTimes(1)
+        const [[signedInAuth, enrollment]] = savePasswordEnrollment.mock.calls
+        expect(signedInAuth).toBe(auth)
+        expect(enrollment.name).toBeUndefined()
+        expect(enrollment).toMatchObject({ salt: auth.options.salt, iterations: 1000000 })
+        expect(enrollment.salt).not.toEqual(master.salt)
+        expect(Array.from(await unwrapClientKey(password, enrollment))).toEqual(Array.from(clientKey))
+    })
+
+    it('saves the selected alternate password KDF parameters', async () => {
+        const alternate = {
+            name: 'alternate',
+            uid: new Uint8Array([9]),
+            algorithm: 2,
+            salt: new Uint8Array(16).fill(8),
+            iterations: master.iterations,
+        }
+        const key = await platform.deriveKeyV2('data_key', password, alternate.salt, alternate.iterations)
+        await mockPasswordLogin(
+            {
+                encryptedDataKeyType: EncryptedDataKeyType.BY_ALTERNATE,
+                encryptedDataKey: await platform.aesGcmEncrypt(dataKey, key),
+            },
+            [master, alternate]
+        )
+
+        await auth.loginV3({ username: 'test', password, loginType: LoginType.ALTERNATE })
+
+        expect(savePasswordEnrollment).toHaveBeenCalledWith(auth, expect.objectContaining(alternate))
+    })
+
+    it.each([
+        ['the enrollment is already current', true, UserType.normal, SessionTokenType.NO_RESTRICTION],
+        ['the session is restricted', false, UserType.normal, SessionTokenType.RESTRICT],
+        ['the password comes from on-prem SSO', false, UserType.onsiteSso, SessionTokenType.NO_RESTRICTION],
+    ])('does not save an enrollment when %s', async (_scenario, alreadyEnrolled, userType, sessionTokenType) => {
+        auth.userType = userType
+        hasPasswordEnrollment.mockResolvedValue(alreadyEnrolled)
+        await mockPasswordLogin({ sessionTokenType })
+
+        await auth.loginV3({ username: 'test', password })
+
+        expect(auth.sessionToken).toBe('AQ')
+        expect(savePasswordEnrollment).not.toHaveBeenCalled()
+    })
 })
 
 describe('account key import into the platform cache', () => {

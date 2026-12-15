@@ -8,6 +8,7 @@ import {
     TwoFactorChannelData,
 } from './configuration'
 import { KeeperEndpoint, KeeperEnvironment, ExecuteRestOptions } from './endpoint'
+import { wrapClientKey } from './offline'
 import { KeyWrapper, platform } from './platform'
 import {
     generateEncryptionKey,
@@ -140,6 +141,9 @@ const TARGET_LOGIN_KDF_ITERATIONS = 1000000
 
 type PreparedAuthHash = {
     salt: { salt: Uint8Array; iterations: number }
+    uid?: Uint8Array
+    name?: string
+    algorithm?: number
     encryptedLoginToken: Uint8Array
     useAlternate: boolean
     shouldUpgrade: boolean
@@ -1294,11 +1298,14 @@ export class Auth {
                 throw rejection
             }
         }
-        return { salt, encryptedLoginToken, useAlternate, shouldUpgrade }
+        const uid = selectedSalt.uid?.length ? new Uint8Array(selectedSalt.uid) : undefined
+        const name = selectedSalt.name || undefined
+        const algorithm = selectedSalt.algorithm ?? undefined
+        return { salt, uid, name, algorithm, encryptedLoginToken, useAlternate, shouldUpgrade }
     }
 
     private async submitAuthHash(
-        { salt, encryptedLoginToken, useAlternate, shouldUpgrade }: PreparedAuthHash,
+        { salt, uid, name, algorithm, encryptedLoginToken, useAlternate, shouldUpgrade }: PreparedAuthHash,
         password: KeyWrapper
     ) {
         this.options.salt = new Uint8Array(salt.salt)
@@ -1328,6 +1335,39 @@ export class Auth {
             loginResp.sessionTokenType === Authentication.SessionTokenType.NO_RESTRICTION &&
             loginResp.encryptedSessionToken.length > 0
         await this.loginSuccess(loginResp, password, salt, upgradeIterations)
+
+        const offlineAccess = this.options.offlineAccess
+        const { salt: finalSalt, iterations } = this.options
+        const { clientKey, sessionToken } = this
+        if (
+            !offlineAccess ||
+            (this.userType === UserType.onsiteSso && !useAlternate) || // skip offline enrollment for on-prem SSO, not usable in practice
+            loginResp.loginState !== Authentication.LoginState.LOGGED_IN ||
+            loginResp.sessionTokenType !== Authentication.SessionTokenType.NO_RESTRICTION ||
+            !sessionToken ||
+            !clientKey ||
+            !finalSalt ||
+            !iterations
+        ) {
+            return
+        }
+
+        try {
+            if (await offlineAccess.hasPasswordEnrollment(this, { uid, salt: finalSalt, iterations })) return
+            const encryptedClientKey = await wrapClientKey(password, finalSalt, iterations, clientKey)
+            if (this.sessionToken === sessionToken && this.clientKey === clientKey) {
+                await offlineAccess.savePasswordEnrollment(this, {
+                    name,
+                    uid,
+                    algorithm,
+                    salt: finalSalt.slice(),
+                    iterations,
+                    encryptedClientKey,
+                })
+            }
+        } catch {
+            logger.warn('Signed in, but offline password enrollment could not be prepared')
+        }
     }
 
     async loginSuccess(
