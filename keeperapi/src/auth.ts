@@ -243,6 +243,10 @@ export class Auth {
         return this._accountUid
     }
 
+    set accountUid(accountUid: Uint8Array | undefined) {
+        this._accountUid = accountUid
+    }
+
     get clientVersion(): string {
         return this.endpoint.clientVersion
     }
@@ -265,6 +269,10 @@ export class Auth {
 
     get accountSummary(): IAccountSummaryElements | null {
         return this._accountSummary || null
+    }
+
+    set accountSummary(accountSummary: IAccountSummaryElements | null) {
+        this._accountSummary = accountSummary || undefined
     }
 
     async idpLogout() {
@@ -309,9 +317,15 @@ export class Auth {
 
     async logout() {
         platform.unloadKeys()
-        await this.executeRestAction(logoutV3Message())
-        await this.idpLogout()
-        this._sessionToken = ''
+        try {
+            // a vault unlocked from a local cache has no server session to end
+            if (this._sessionToken) {
+                await this.executeRestAction(logoutV3Message())
+                await this.idpLogout()
+            }
+        } finally {
+            this._sessionToken = ''
+        }
     }
 
     async connect() {
