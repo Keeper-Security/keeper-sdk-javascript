@@ -1,8 +1,8 @@
 import { normal64Bytes, Records, webSafe64FromBytes } from '@keeper-security/keeperapi'
-import { editPamRbi } from '../../../KeeperSdk/src/pam/rbi/editRbi'
-import { RbiManager } from '../../../KeeperSdk/src/pam/rbi/RbiManager'
-import { ResultCodes } from '../../../KeeperSdk/src/utils'
-import { FakeAuth, PATHS } from '../../helpers/fakeAuth'
+import { editPamRbi } from './editRbi'
+import { RbiManager } from './RbiManager'
+import { ResultCodes } from '../../utils'
+import { FakeAuth, PATHS } from '../../__tests__/helpers/fakeAuth'
 import {
     addRecord,
     addRotation,
@@ -10,7 +10,7 @@ import {
     fromJsonBytes,
     InMemoryStorage,
     newUid,
-} from '../../helpers/fixtures'
+} from '../../__tests__/helpers/fixtures'
 
 const seed = { type: 'trafficEncryptionSeed', value: ['seed'] }
 

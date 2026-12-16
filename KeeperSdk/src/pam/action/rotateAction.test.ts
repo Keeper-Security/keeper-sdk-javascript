@@ -1,10 +1,10 @@
 import { normal64Bytes, PAM, platform, Router, webSafe64FromBytes } from '@keeper-security/keeperapi'
-import { ActionManager } from '../../../KeeperSdk/src/pam/action/ActionManager'
-import { rotatePamAction } from '../../../KeeperSdk/src/pam/action/rotateAction'
-import { PAM_ACTION_ROTATE_TIMEOUT } from '../../../KeeperSdk/src/pam/action/actionConstants'
-import { ResultCodes } from '../../../KeeperSdk/src/utils'
-import { FakeAuth, PATHS } from '../../helpers/fakeAuth'
-import { addRecord, addRotation, fromJsonBytes, InMemoryStorage, newUid } from '../../helpers/fixtures'
+import { ActionManager } from './ActionManager'
+import { rotatePamAction } from './rotateAction'
+import { PAM_ACTION_ROTATE_TIMEOUT } from './actionConstants'
+import { ResultCodes } from '../../utils'
+import { FakeAuth, PATHS } from '../../__tests__/helpers/fakeAuth'
+import { addRecord, addRotation, fromJsonBytes, InMemoryStorage, newUid } from '../../__tests__/helpers/fixtures'
 
 type Setup = {
     rotationInfo?: Partial<Router.IRouterRotationInfo>

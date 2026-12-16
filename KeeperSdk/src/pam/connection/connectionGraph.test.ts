@@ -7,9 +7,9 @@ import {
     loadPamLinkGraphState,
     mergeAclContent,
     mergeAllowedSettings,
-} from '../../../KeeperSdk/src/pam/connection/connectionGraph'
-import { FakeAuth, PATHS } from '../../helpers/fakeAuth'
-import { aclEdge, deletionEdge, metaEdge, newUid, toJsonBytes } from '../../helpers/fixtures'
+} from './connectionGraph'
+import { FakeAuth, PATHS } from '../../__tests__/helpers/fakeAuth'
+import { aclEdge, deletionEdge, metaEdge, newUid, toJsonBytes } from '../../__tests__/helpers/fixtures'
 
 describe('decodeGraphContent', () => {
     it('decodes a JSON object', () => {

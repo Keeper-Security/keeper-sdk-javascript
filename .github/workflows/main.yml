@@ -57,21 +57,13 @@ jobs:
         run: npm run link-local
         working-directory: ./KeeperSdk
 
-      - name: Unit Tests - Install
-        run: npm ci
-        working-directory: ./unit-test
+      - name: SDK - Check Test Types
+        run: npm run types:test
+        working-directory: ./KeeperSdk
 
-      - name: Unit Tests - Check Formatting
-        run: npm run format:check
-        working-directory: ./unit-test
-
-      - name: Unit Tests - Check Types
-        run: npm run types:ci
-        working-directory: ./unit-test
-
-      - name: Unit Tests - Run
+      - name: SDK - Run Unit Tests
         run: npm test
-        working-directory: ./unit-test
+        working-directory: ./KeeperSdk
 
       - name: Examples (node) - Installation
         run: npm run link-local

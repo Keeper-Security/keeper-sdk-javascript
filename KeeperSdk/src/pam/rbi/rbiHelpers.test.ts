@@ -4,10 +4,10 @@ import {
     resolveRbiRecord,
     updateRbiSettings,
     validateRbiInput,
-} from '../../../KeeperSdk/src/pam/rbi/rbiHelpers'
-import { PAM_RBI_DEFAULT_SETTINGS } from '../../../KeeperSdk/src/pam/rbi/rbiConstants'
-import { ResultCodes } from '../../../KeeperSdk/src/utils'
-import { addRecord, fromJsonBytes, InMemoryStorage } from '../../helpers/fixtures'
+} from './rbiHelpers'
+import { PAM_RBI_DEFAULT_SETTINGS } from './rbiConstants'
+import { ResultCodes } from '../../utils'
+import { addRecord, fromJsonBytes, InMemoryStorage } from '../../__tests__/helpers/fixtures'
 
 const seed = { type: 'trafficEncryptionSeed', value: ['seed'] }
 

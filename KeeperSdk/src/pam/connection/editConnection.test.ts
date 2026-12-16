@@ -1,8 +1,8 @@
 import { GraphSync, normal64Bytes, Records } from '@keeper-security/keeperapi'
-import { ConnectionManager } from '../../../KeeperSdk/src/pam/connection/ConnectionManager'
-import { editPamConnection } from '../../../KeeperSdk/src/pam/connection/editConnection'
-import { ResultCodes } from '../../../KeeperSdk/src/utils'
-import { FakeAuth, PATHS } from '../../helpers/fakeAuth'
+import { ConnectionManager } from './ConnectionManager'
+import { editPamConnection } from './editConnection'
+import { ResultCodes } from '../../utils'
+import { FakeAuth, PATHS } from '../../__tests__/helpers/fakeAuth'
 import {
     aclEdge,
     addRecord,
@@ -13,7 +13,7 @@ import {
     newUid,
     serveGraph,
     writtenEdges,
-} from '../../helpers/fixtures'
+} from '../../__tests__/helpers/fixtures'
 
 const { GSE_ACL, GSE_DATA, GSE_LINK } = GraphSync.GraphSyncDataType
 const seedField = { type: 'trafficEncryptionSeed', value: ['existing-seed'] }

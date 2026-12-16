@@ -1,6 +1,6 @@
 import { GraphSync, normal64Bytes, platform, webSafe64FromBytes } from '@keeper-security/keeperapi'
 import type { DRecord } from '@keeper-security/keeperapi'
-import { InMemoryStorage } from '../../KeeperSdk/src/storage/InMemoryStorage'
+import { InMemoryStorage } from '../../storage/InMemoryStorage'
 import { FakeAuth, PATHS } from './fakeAuth'
 
 /** Random 16-byte UID in Keeper's web-safe base64 form. */

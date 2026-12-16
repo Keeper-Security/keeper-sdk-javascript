@@ -8,9 +8,9 @@ import {
     resolvePamUserUid,
     resourceSettingsName,
     validateConnectionInput,
-} from '../../../KeeperSdk/src/pam/connection/connectionHelpers'
-import { ResultCodes } from '../../../KeeperSdk/src/utils'
-import { addRecord, fromJsonBytes, InMemoryStorage } from '../../helpers/fixtures'
+} from './connectionHelpers'
+import { ResultCodes } from '../../utils'
+import { addRecord, fromJsonBytes, InMemoryStorage } from '../../__tests__/helpers/fixtures'
 
 describe('convertConnectionSetting', () => {
     it('maps on/off/default to true/false/null', () => {

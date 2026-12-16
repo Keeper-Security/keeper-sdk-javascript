@@ -9,10 +9,10 @@ import {
     requireRotateTarget,
     resolvePamActionFolderUids,
     resolvePamActionRecordUids,
-} from '../../../KeeperSdk/src/pam/action/actionHelpers'
-import { PAM_ACTION_DEFAULT_PASSWORD_COMPLEXITY } from '../../../KeeperSdk/src/pam/action/actionConstants'
-import { ResultCodes } from '../../../KeeperSdk/src/utils'
-import { addRecord, fromJsonBytes, InMemoryStorage, newUid } from '../../helpers/fixtures'
+} from './actionHelpers'
+import { PAM_ACTION_DEFAULT_PASSWORD_COMPLEXITY } from './actionConstants'
+import { ResultCodes } from '../../utils'
+import { addRecord, fromJsonBytes, InMemoryStorage, newUid } from '../../__tests__/helpers/fixtures'
 
 describe('requireRotateTarget', () => {
     it('requires exactly one of recordUid or folder', () => {
