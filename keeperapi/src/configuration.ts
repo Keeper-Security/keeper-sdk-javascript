@@ -47,7 +47,6 @@ export interface ServerPublicKey {
     mlKemKey?: Uint8Array // Raw ML-KEM public key: 1568 bytes (ML-KEM-1024) or 1184 bytes (ML-KEM-768)
     fingerprint?: string // "SHA256:" + unpadded base64 of SHA-256 over `key`
     routerUrl?: string // Router origin of a self-managed server. Missing means no Router.
-    features?: Record<string, boolean> // Feature flags of a self-managed server. Missing means unknown.
 }
 export interface ClientConfigurationInternal extends ClientConfiguration {
     deviceConfig: DeviceConfig // v15+ device config
