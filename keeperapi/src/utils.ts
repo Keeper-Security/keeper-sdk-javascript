@@ -7,7 +7,7 @@ import {
     isAllowedEcKeyId,
     isAllowedMlKemKeyId,
 } from './transmissionKeys'
-import { Ciphersuite, HPKE_ECDH_KYBER, MlKemVariant, OPTIONAL_DATA_LENGTH } from './qrc'
+import { Ciphersuite, getMlKemVariantByKeyLength, HPKE_ECDH_KYBER, MlKemVariant, OPTIONAL_DATA_LENGTH } from './qrc'
 import { logger } from './log'
 
 export const formatTimeDiff = (timeDiff: Date): string => {
@@ -24,7 +24,31 @@ export function getKeeperUrl(host: KeeperHost, forPath: string) {
     return `https://${host}/${basePath}${forPath}`
 }
 
-export function getKeeperRouterUrl(host: KeeperHost, forPath: string) {
+/**
+ * Returns the validated Router origin (`https://<host>[:port]`) or undefined.
+ * A value with another scheme, credentials, path, query or fragment is not valid.
+ */
+export function parseRouterUrl(value: unknown): string | undefined {
+    if (typeof value !== 'string' || !/^https:\/\/[^/?#@\s]+$/.test(value)) return undefined
+    try {
+        const url = new URL(value)
+        return url.protocol === 'https:' && url.host ? value : undefined
+    } catch {
+        return undefined
+    }
+}
+
+// A self-managed server has no connect.<host>. Its Router address is the discovered `routerUrl`.
+export function getKeeperRouterUrl(
+    host: KeeperHost,
+    forPath: string,
+    options?: { selfManaged?: boolean; routerUrl?: string }
+) {
+    if (options?.selfManaged) {
+        const routerUrl = options.routerUrl
+        if (!routerUrl) throw new Error('Router is not available on this server.')
+        return `${routerUrl}/${forPath}`
+    }
     switch (host) {
         case 'govcloud.keepersecurity.us':
             return `https://connect.keepersecurity.us/${forPath}`
@@ -33,7 +57,9 @@ export function getKeeperRouterUrl(host: KeeperHost, forPath: string) {
     }
 }
 
-export function getKeeperPushSocketUrl(host: KeeperHost) {
+// A self-managed server serves the push socket on its own host. It has no push.services subdomain.
+export function getKeeperPushSocketUrl(host: KeeperHost, selfManaged = false) {
+    if (selfManaged) return `wss://${host}/wss_open_connection`
     switch (host) {
         case 'govcloud.keepersecurity.us':
             return `wss://push.services.keepersecurity.us/wss_open_connection`
@@ -85,14 +111,18 @@ export async function generateHpkeTransmissionKey(
 ): Promise<TransmissionKeyHpke> {
     // Validate and get server public keys
     const { ecKeyId, mlKemKeyId } = transmissionKey
-    if (!isAllowedEcKeyId(ecKeyId)) {
+    // A self-managed server supplies its own keys. Its key IDs have no meaning in the cloud tables.
+    const ownKeys = !!transmissionKey.serverMlKemPublicKey
+    if (!ownKeys && !isAllowedEcKeyId(ecKeyId)) {
         throw new Error(`Invalid EC key ID: ${ecKeyId}`)
     }
-    if (!isAllowedMlKemKeyId(mlKemKeyId)) {
+    if (!ownKeys && !isAllowedMlKemKeyId(mlKemKeyId)) {
         throw new Error(`Invalid ML-KEM key ID: ${mlKemKeyId}`)
     }
-    const serverEcPublicKey = platform.keys[ecKeyId]
-    const serverMlKemPublicKey = platform.mlKemKeys[mlKemKeyId]
+    const serverEcPublicKey = ownKeys ? transmissionKey.serverEcPublicKey : platform.keys[ecKeyId as AllowedEcKeyIds]
+    const serverMlKemPublicKey = ownKeys
+        ? transmissionKey.serverMlKemPublicKey
+        : platform.mlKemKeys[mlKemKeyId as AllowedMlKemKeyIds]
     if (!serverEcPublicKey) {
         throw new Error(`EC public key not found for ID: ${ecKeyId}`)
     }
@@ -104,7 +134,9 @@ export async function generateHpkeTransmissionKey(
     const optionalData = useOptionalData ? platform.getRandomBytes(OPTIONAL_DATA_LENGTH) : undefined
 
     // Initialize HPKE with appropriate ciphersuite
-    const mlKemVariant = getKeeperMlKemKeyVariant(mlKemKeyId)
+    const mlKemVariant = ownKeys
+        ? getMlKemVariantByKeyLength(serverMlKemPublicKey.length)
+        : getKeeperMlKemKeyVariant(mlKemKeyId as AllowedMlKemKeyIds)
     let hpke: HPKE_ECDH_KYBER
     switch (mlKemVariant) {
         case MlKemVariant.ML_KEM_768:
