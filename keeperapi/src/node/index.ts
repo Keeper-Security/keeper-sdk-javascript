@@ -18,6 +18,7 @@ export * from '../cryptoWorker'
 export * from '../qrc'
 export * from '../pam'
 export * from '../syncDown'
+export * from '../offline'
 import { connectPlatform } from '../platform'
 import { nodePlatform } from './platform'
 
