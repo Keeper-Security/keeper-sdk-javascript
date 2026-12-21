@@ -7,7 +7,7 @@ import {
     LoginError,
     TwoFactorChannelData,
 } from './configuration'
-import { KeeperEndpoint, KeeperEnvironment, ExecuteRestOptions } from './endpoint'
+import { KeeperEndpoint, KeeperEnvironment, ExecuteRestOptions, SelfManagedError } from './endpoint'
 import { KeyWrapper, platform } from './platform'
 import {
     generateEncryptionKey,
@@ -608,6 +608,15 @@ export class Auth {
                         return {
                             result: LoginV3ResultEnum.LINKING_BLOCKED_BY_CROSS_REGION,
                         }
+                    }
+
+                    if (this.options.serverPublicKey) {
+                        handleError(
+                            'server_redirect_refused',
+                            loginResponse,
+                            new SelfManagedError('server_redirect_refused')
+                        )
+                        return
                     }
 
                     // TODO: put region_redirect in its own loop since

@@ -20,6 +20,7 @@ describe('parseRouterUrl', () => {
         'https://r.example.com/',
         'https://r.example.com?q=1',
         'https://r.example.com#f',
+        'https://r.example.com\\prefix',
         'not a url',
         42,
         undefined,

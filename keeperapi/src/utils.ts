@@ -29,7 +29,7 @@ export function getKeeperUrl(host: KeeperHost, forPath: string) {
  * A value with another scheme, credentials, path, query or fragment is not valid.
  */
 export function parseRouterUrl(value: unknown): string | undefined {
-    if (typeof value !== 'string' || !/^https:\/\/[^/?#@\s]+$/.test(value)) return undefined
+    if (typeof value !== 'string' || !/^https:\/\/[^/?#@\\\s]+$/.test(value)) return undefined
     try {
         const url = new URL(value)
         return url.protocol === 'https:' && url.host ? value : undefined

@@ -175,7 +175,7 @@ export class KeeperEndpoint {
                     })
                 )
             } catch (e) {
-                if (!(e instanceof Error)) throw e
+                if (!(e instanceof Error) || e instanceof SelfManagedError) throw e
                 let errorObj = JSON.parse(e.message)
                 if (errorObj.error === 'region_redirect') {
                     if (this.options.serverPublicKey) throw new SelfManagedError('server_redirect_refused')
@@ -394,7 +394,16 @@ export class KeeperEndpoint {
                                                 })
                                                 break
                                             }
-                                            // An unpinned key is adopted. A key without ML-KEM key selects EC only.
+                                            if (oldKey.mlKemKey && !found.mlKemKey) {
+                                                // A key error never downgrades QRC to EC only.
+                                                customKeyError = new SelfManagedError('server_key_changed', {
+                                                    key_id: errorObj.key_id,
+                                                    keyId: found.id,
+                                                    fingerprint: found.fingerprint,
+                                                })
+                                                break
+                                            }
+                                            // An unpinned key is adopted.
                                             await this.useServerPublicKey(found)
                                             continue
                                         }
@@ -532,7 +541,7 @@ export class KeeperEndpoint {
 
     private async useServerPublicKey(key: ServerPublicKey) {
         this.options.serverPublicKey = key
-        // A server key without an ML-KEM key uses the EC path. The flag is not set to true again.
+        // A key without an ML-KEM key uses the EC path. The caller rejects this change for a QRC config.
         if (!key.mlKemKey) this.useHpkeForTransmissionKey = false
         this._transmissionKey = undefined
         this._transmissionKey = await this.getTransmissionKey()
@@ -746,7 +755,12 @@ function parseMlKemKey(body: any): Pick<ServerPublicKey, 'mlKemId' | 'mlKemKey'>
  */
 export async function discoverServerPublicKey(host: string, expectedFingerprint?: string): Promise<ServerPublicKey> {
     const url = getKeeperUrl(host, 'server_public_key')
-    const response = await platform.get(url, {})
+    let response: KeeperHttpResponse
+    try {
+        response = await platform.get(url, {})
+    } catch (e) {
+        throw new SelfManagedError('server_unreachable', { reason: e instanceof Error ? e.message : String(e) }, host)
+    }
     if (response.statusCode !== 200) {
         throw new SelfManagedError('server_unreachable', { statusCode: response.statusCode }, host)
     }

@@ -118,6 +118,18 @@ describe('self-managed server public key', () => {
         expect(config.serverPublicKey?.id).toBe(1001)
     })
 
+    it('getPreLogin on a self-managed server throws the SelfManagedError of a region redirect', async () => {
+        const endpoint = new KeeperEndpoint(config)
+        endpoint.deviceToken = new Uint8Array([1, 2, 3])
+        jest.spyOn(platform, 'post').mockResolvedValue(
+            jsonResponse({ error: 'region_redirect', region_host: 'other.example.com' }, 400)
+        )
+        await expect(endpoint.getPreLogin('a@example.com')).rejects.toMatchObject({
+            code: 'server_redirect_refused',
+        })
+        expect(config.host).toBe('smk.example.com')
+    })
+
     describe('a pinned key and a key error', () => {
         const KEY_ERROR = { error: 'key', key_id: -1, message: 'key' }
         let pinned: string
@@ -215,6 +227,14 @@ describe('self-managed server public key', () => {
     })
 
     describe('discoverServerPublicKey', () => {
+        it('maps a transport failure to server_unreachable', async () => {
+            jest.spyOn(platform, 'get').mockRejectedValue(new Error('getaddrinfo ENOTFOUND'))
+            await expect(discoverServerPublicKey('smk.example.com')).rejects.toMatchObject({
+                code: 'server_unreachable',
+                detail: { reason: 'getaddrinfo ENOTFOUND' },
+            })
+        })
+
         const mockGet = (body: unknown, statusCode = 200) =>
             jest.spyOn(platform, 'get').mockResolvedValue(jsonResponse(body, statusCode))
 
@@ -474,21 +494,25 @@ describe('self-managed server public key', () => {
             expect(config.serverPublicKey!.mlKemId).toBe(ML_KEM_ID)
         })
 
-        it('uses EC after a refetch returns a key without an ML-KEM key', async () => {
+        it('rejects a refetched key without an ML-KEM key and keeps QRC', async () => {
             await qrcConfig(MlKemVariant.ML_KEM_1024)
             const endpoint = new KeeperEndpoint(config)
+            const oldKey = config.serverPublicKey
             const newEc = await platform.generateECKeyPair()
             jest.spyOn(platform, 'get').mockResolvedValue(
                 jsonResponse({ serverPublicKeyId: 1001, serverPublicKey: webSafe64FromBytes(newEc.publicKey) })
             )
             const post = jest.spyOn(platform, 'post').mockResolvedValue(keyError())
-            await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({ code: 'server_key_changed' })
+            await expect(endpoint.executeRest(loginMessage())).rejects.toMatchObject({
+                code: 'server_key_changed',
+                detail: { keyId: 1001 },
+            })
+            expect(post).toHaveBeenCalledTimes(1)
+            expect(config.serverPublicKey).toBe(oldKey)
             expect(sent(post, 0).qrcMessageKey).toBeTruthy()
-            expect(sent(post, 1).publicKeyId).toBe(1001)
-            expect(sent(post, 1).qrcMessageKey).toBeFalsy()
             const next = Authentication.ApiRequest.decode(await endpoint.prepareRequest({}))
-            expect(next.publicKeyId).toBe(1001)
-            expect(next.qrcMessageKey).toBeFalsy()
+            expect(next.publicKeyId).toBe(ML_KEM_ID)
+            expect(next.qrcMessageKey).toBeTruthy()
         })
 
         it('keeps EC only when the key has no ML-KEM key, even after a refetch returns one', async () => {
