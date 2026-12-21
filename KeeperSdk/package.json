@@ -40,7 +40,7 @@
         "ts-jest": "29.4.15"
     },
     "optionalDependencies": {
-        "koffi": "^3.3.3",
-        "node-hid": "^3.4.0"
+        "koffi": "3.3.8",
+        "node-hid": "3.4.0"
     }
 }
