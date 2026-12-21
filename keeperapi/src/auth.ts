@@ -7,7 +7,7 @@ import {
     LoginError,
     TwoFactorChannelData,
 } from './configuration'
-import { KeeperEndpoint, KeeperEnvironment, ExecuteRestOptions } from './endpoint'
+import { KeeperEndpoint, KeeperEnvironment, ExecuteRestOptions, SelfManagedError } from './endpoint'
 import { wrapClientKey } from './offline'
 import { KeyWrapper, platform } from './platform'
 import {
@@ -329,7 +329,7 @@ export class Auth {
     }
 
     async connect() {
-        const url = getKeeperPushSocketUrl(this.options.host)
+        const url = getKeeperPushSocketUrl(this.options.host, !!this.options.serverPublicKey)
         const getConnectionRequest = (messageSessionUid) => this.endpoint.getPushConnectionRequest(messageSessionUid)
 
         this.socket = await createAsyncSocket(url, this.messageSessionUid, getConnectionRequest)
@@ -364,7 +364,8 @@ export class Auth {
 
     /**
      * Opens a WebSocket to the KRouter user endpoint
-     * (`wss://connect.<host>/api/user/client`). This is separate from the
+     * (`wss://<router host>/api/user/client`). A self-managed server uses its
+     * discovered `routerUrl`. This is separate from the
      * KeeperApp push socket opened by `connect()`. Requires a session token, so
      * call it after login. When `ClientConfiguration.connectToRouter` is set this
      * runs automatically once the session token is available.
@@ -633,6 +634,15 @@ export class Auth {
                         return {
                             result: LoginV3ResultEnum.LINKING_BLOCKED_BY_CROSS_REGION,
                         }
+                    }
+
+                    if (this.options.serverPublicKey) {
+                        handleError(
+                            'server_redirect_refused',
+                            loginResponse,
+                            new SelfManagedError('server_redirect_refused')
+                        )
+                        return
                     }
 
                     // TODO: put region_redirect in its own loop since

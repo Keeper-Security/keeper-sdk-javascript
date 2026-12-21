@@ -328,6 +328,24 @@ describe.each([
         expect(executeRest).toHaveBeenCalledTimes(1)
     })
 
+    it('refuses a region redirect on a self-managed server', async () => {
+        auth.options.serverPublicKey = { id: 1000, key: new Uint8Array(65) }
+        const onRegionChanged = jest.fn()
+        auth.options.onRegionChanged = onRegionChanged
+        Object.assign(auth, { socket: { getIsConnected: () => true, registerLogin: jest.fn(), onOpen: jest.fn() } })
+        executeRest.mockResolvedValue(
+            new Authentication.LoginResponse({
+                loginState: Authentication.LoginState.REGION_REDIRECT,
+                stateSpecificValue: 'other.example.com',
+            })
+        )
+        await expect(auth.loginV3({ username: 'test', password: 'test-password' })).rejects.toMatchObject({
+            code: 'server_redirect_refused',
+        })
+        expect(auth.options.host).toBe(KeeperEnvironment.DEV)
+        expect(onRegionChanged).not.toHaveBeenCalled()
+    })
+
     it.each([
         [10000, true],
         [999999, false],
