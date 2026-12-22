@@ -5,7 +5,15 @@ import * as FormDataModule from 'form-data'
 import NodeRSA from 'node-rsa'
 import * as WebSocket from 'faye-websocket'
 
-import { EncryptionType, KeyStorage, KeyWrapper, Platform, UnwrapKeyMap, UnwrappedKeyType } from '../platform'
+import {
+    EncryptionType,
+    NetworkRequestError,
+    KeyStorage,
+    KeyWrapper,
+    Platform,
+    UnwrapKeyMap,
+    UnwrappedKeyType,
+} from '../platform'
 import { RSA_PKCS1_PADDING } from 'constants'
 import { getKeeperKeys, getKeeperMlKemKeys } from '../transmissionKeys'
 import { SocketProxy, socketSendMessage } from '../socket'
@@ -398,7 +406,7 @@ export const nodePlatform: Platform = class {
                     this.fetchData(res, resolve)
                 }
             )
-            get.on('error', reject)
+            get.on('error', (error) => reject(new NetworkRequestError(error)))
             get.end()
         })
     }
@@ -424,7 +432,7 @@ export const nodePlatform: Platform = class {
                     this.fetchData(res, resolve)
                 }
             )
-            post.on('error', reject)
+            post.on('error', (error) => reject(new NetworkRequestError(error)))
             post.write(request)
             post.end()
         })

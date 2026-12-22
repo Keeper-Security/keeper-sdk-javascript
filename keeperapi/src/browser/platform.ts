@@ -1,6 +1,7 @@
 import {
     CryptoWorkerOptions,
     EncryptionType,
+    NetworkRequestError,
     KeyStorage,
     KeyWrapper,
     Platform,
@@ -989,25 +990,19 @@ export const browserPlatform: Platform = class {
         return new Uint8Array(digest)
     }
 
-    static async get(url: string, headers: any): Promise<KeeperHttpResponse> {
-        let resp = await fetch(url, {
+    static get(url: string, headers: any): Promise<KeeperHttpResponse> {
+        return this.send(url, {
             method: 'GET',
             headers: Object.entries(headers),
         })
-        let body = await resp.arrayBuffer()
-        return {
-            statusCode: resp.status,
-            headers: resp.headers,
-            data: new Uint8Array(body),
-        }
     }
 
-    static async post(
+    static post(
         url: string,
         request: Uint8Array | string,
         headers?: { [key: string]: string }
     ): Promise<KeeperHttpResponse> {
-        let resp = await fetch(url, {
+        return this.send(url, {
             method: 'POST',
             headers: new Headers({
                 'Content-Type': 'application/octet-stream',
@@ -1016,11 +1011,22 @@ export const browserPlatform: Platform = class {
             }),
             body: request,
         })
-        let body = await resp.arrayBuffer()
-        return {
-            statusCode: resp.status,
-            headers: resp.headers,
-            data: new Uint8Array(body),
+    }
+
+    private static async send(url: string, init: RequestInit): Promise<KeeperHttpResponse> {
+        // Declare `Request` outside the try so any thrown TypeError (invalid URL / header, etc)
+        // isn't falsely interpreted as a fetch network error
+        const request = new Request(url, init)
+        try {
+            const resp = await fetch(request)
+            return {
+                statusCode: resp.status,
+                headers: resp.headers,
+                data: new Uint8Array(await resp.arrayBuffer()),
+            }
+        } catch (error) {
+            if (error instanceof TypeError) throw new NetworkRequestError(error)
+            throw error
         }
     }
 

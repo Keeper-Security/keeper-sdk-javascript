@@ -1,6 +1,6 @@
 import { KeeperError } from './configuration'
 import { Authentication, Push, Router, SsoCloud } from './proto'
-import { platform } from './platform'
+import { platform, NetworkRequestError } from './platform'
 import {
     formatTimeDiff,
     generateTransmissionKey,
@@ -276,7 +276,7 @@ export class KeeperEndpoint {
             logger.debug(...formatProto(`→ ${url}`, (message as { data?: unknown }).data))
         }
         const startTime = Date.now()
-        const response = await platform.post(url, encryptedPayload, headers)
+        const response = await this.post(message.path, url, encryptedPayload, headers)
         if (!response.data || response.data.length === 0) {
             if ('fromBytes' in message) throw new Error(`Empty response from router for ${message.path}`)
             return
@@ -339,7 +339,7 @@ export class KeeperEndpoint {
             } else if (isLevelEnabled('debug')) {
                 logger.debug(...formatProto(`→ ${url}`, (message as { data?: unknown }).data))
             }
-            const response = await platform.post(url, request)
+            const response = await this.post(message.path, url, request)
             if (sensitiveEndpoint !== undefined) {
                 logger.debug(`← POST ${sensitiveEndpoint} HTTP ${response.statusCode} (${Date.now() - startTime}ms)`)
             }
@@ -485,6 +485,25 @@ export class KeeperEndpoint {
         }
     }
 
+    private async post(path: string, url: string, request: Uint8Array, headers?: { [key: string]: string }) {
+        let response: KeeperHttpResponse
+        try {
+            response = await platform.post(url, request, headers)
+        } catch (error) {
+            if (error instanceof NetworkRequestError) {
+                this.options.onCommandFailure?.({
+                    result_code: error.code,
+                    message: error.message,
+                    path,
+                    cause: error,
+                })
+            }
+            throw error
+        }
+        if (response.statusCode === 200) this.options.onCommandSuccess?.({ path })
+        return response
+    }
+
     async executeRestCommand<Request, Response>(command: RestCommand<Request, Response>): Promise<Response> {
         this._transmissionKey = await this.getTransmissionKey()
         command.baseRequest.client_version = this.clientVersion
@@ -494,7 +513,8 @@ export class KeeperEndpoint {
             ...command.request,
         }
         const requestBytes = await this.prepareRequest(payload)
-        const response = await platform.post(this.getUrl('vault/execute_v2_command'), requestBytes)
+        const path = 'vault/execute_v2_command'
+        const response = await this.post(path, this.getUrl(path), requestBytes)
         let decrypted
         try {
             decrypted = await platform.aesGcmDecrypt(response.data, this._transmissionKey.key)

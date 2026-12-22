@@ -3,7 +3,7 @@
  */
 
 import { KeeperEndpoint } from '../endpoint'
-import { platform, connectPlatform } from '../platform'
+import { platform, connectPlatform, NetworkRequestError } from '../platform'
 import { browserPlatform } from '../browser/platform'
 import { ClientConfigurationInternal, TransmissionKey } from '../configuration'
 import { AllowedMlKemKeyIds, isAllowedEcKeyId, isAllowedMlKemKeyId } from '../transmissionKeys'
@@ -12,7 +12,7 @@ import { Authentication, Router, GraphSync, PAM } from '../proto'
 import { startLoginMessage, pamGetLeafsMessage, getControllers, requestWorkflowAccessMessage } from '../restMessages'
 import { HPKE_ECDH_KYBER, Ciphersuite, MlKemVariant, mlKemKeygen, encodeMlKemPublicKeyToPem } from '../qrc'
 import { getKeeperMlKemKeyVariant } from '../transmissionKeys'
-import { KeeperHttpResponse } from '../commands'
+import { KeeperHttpResponse, RestCommand } from '../commands'
 import { generateTransmissionKey } from '../utils'
 import { getLogLevel, logger, setLogLevel } from '../log'
 
@@ -639,6 +639,117 @@ describe('executeRouterRest', () => {
         const message = requestWorkflowAccessMessage({ resource: { value: new Uint8Array([1, 2, 3]) } })
         const result = await endpoint.executeRouterRest(message, sessionToken)
         expect(result).toBeUndefined()
+    })
+})
+
+describe('KeeperEndpoint - failed requests', () => {
+    let endpoint: KeeperEndpoint
+    let transmissionKey: TransmissionKey
+    const onCommandFailure = jest.fn()
+    const onCommandSuccess = jest.fn()
+    const sessionToken = 'dGVzdC1zZXNzaW9uLXRva2Vu' // base64 "test-session-token"
+    const fetchFailure = new TypeError('Failed to fetch')
+
+    beforeAll(() => {
+        connectPlatform(browserPlatform)
+    })
+
+    beforeEach(async () => {
+        const ecdh = await platform.generateECKeyPair()
+        endpoint = new KeeperEndpoint({
+            host: 'test.keepersecurity.com',
+            deviceConfig: {
+                deviceToken: new Uint8Array([1, 2, 3, 4, 5]),
+                privateKey: ecdh.privateKey,
+                publicKey: ecdh.publicKey,
+                deviceName: 'Test Device',
+                transmissionKeyId: 10,
+                mlKemPublicKeyId: 136,
+            },
+            clientVersion: 'ec17.6.0',
+            onCommandFailure,
+            onCommandSuccess,
+        })
+        transmissionKey = await generateTransmissionKey(10, 136)
+        jest.spyOn(endpoint, 'getTransmissionKey').mockResolvedValue(transmissionKey)
+    })
+
+    afterEach(() => {
+        jest.restoreAllMocks()
+        jest.clearAllMocks()
+        delete (globalThis as { fetch?: unknown }).fetch
+        delete (globalThis as { Request?: unknown }).Request
+    })
+
+    const encryptedResponse = async (body: Uint8Array) => ({
+        data: await platform.aesGcmEncrypt(body, transmissionKey.key),
+        statusCode: 200,
+        headers: new Headers(),
+    })
+
+    const startLogin = () =>
+        startLoginMessage({
+            clientVersion: 'ec17.6.0',
+            username: 'test@example.com',
+            encryptedDeviceToken: new Uint8Array([1, 2, 3, 4, 5]),
+            loginType: Authentication.LoginType.NORMAL,
+            loginMethod: Authentication.LoginMethod.EXISTING_ACCOUNT,
+        })
+
+    const restCommand = () =>
+        endpoint.executeRestCommand({ baseRequest: {}, request: {} } as RestCommand<object, object>)
+    const routerRest = () => endpoint.executeRouterRest(pamGetLeafsMessage({ vertices: [] }), sessionToken)
+
+    it.each([
+        ['executeRest', 'authentication/start_login', () => endpoint.executeRest(startLogin())],
+        ['executeRouterRest', pamGetLeafsMessage({ vertices: [] }).path, routerRest],
+        ['executeRestCommand', 'vault/execute_v2_command', restCommand],
+        ['get', undefined, () => endpoint.get('ping')],
+    ])('%s throws and reports a NetworkRequestError when fetch rejects', async (_name, path, call) => {
+        // jsdom has no fetch or Request, so install a failing fetch
+        Object.assign(globalThis, {
+            fetch: jest.fn().mockRejectedValue(fetchFailure),
+            Request: jest.fn((url: string, init: RequestInit) => ({ url, ...init })),
+        })
+
+        const error = await call().catch((e) => e)
+
+        expect(error).toBeInstanceOf(NetworkRequestError)
+        expect(error).toBeInstanceOf(TypeError)
+        expect(error).toMatchObject({
+            code: 'network_error',
+            message: 'Network request failed',
+            originalError: fetchFailure,
+        })
+        expect(onCommandFailure.mock.calls).toEqual(path ? [[expect.objectContaining({ path, cause: error })]] : [])
+        expect(onCommandSuccess).not.toHaveBeenCalled()
+    })
+
+    it('reports a 200 response to onCommandSuccess', async () => {
+        jest.spyOn(platform, 'post').mockResolvedValue(
+            await encryptedResponse(Authentication.LoginResponse.encode({}).finish())
+        )
+
+        await endpoint.executeRest(startLogin())
+
+        expect(onCommandSuccess).toHaveBeenCalledTimes(1)
+        expect(onCommandSuccess).toHaveBeenCalledWith({ path: 'authentication/start_login' })
+        expect(onCommandFailure).not.toHaveBeenCalled()
+    })
+
+    it('reports an HTTP error response as neither a success nor a network error', async () => {
+        jest.spyOn(platform, 'post').mockResolvedValue({
+            data: platform.stringToBytes(JSON.stringify({ error: 'access_denied', message: 'Denied' })),
+            statusCode: 403,
+            headers: new Headers(),
+        })
+
+        const error = await endpoint.executeRest(startLogin()).catch((e) => e)
+
+        expect(error).not.toBeInstanceOf(NetworkRequestError)
+        expect(error.message).toContain('access_denied')
+        expect(onCommandSuccess).not.toHaveBeenCalled()
+        expect(onCommandFailure).toHaveBeenCalledWith(expect.objectContaining({ error: 'access_denied' }))
     })
 })
 
