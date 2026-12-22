@@ -1,14 +1,10 @@
-import type {
-    AuthUI3,
-    DeviceApprovalChannel,
-    TwoFactorChannelData,
-    WebAuthnAssertionProvider,
-} from '@keeper-security/keeperapi'
+import type { DeviceApprovalChannel, TwoFactorChannelData } from '@keeper-security/keeperapi'
 import { Authentication } from '@keeper-security/keeperapi'
 import { getSdkPlatform } from '../platform'
 import type { SdkReadline } from '../platform'
 import { logger, extractErrorMessage, extractResultCode, KeeperSdkError, AuthDefaults, ResultCodes } from '../utils'
 import { copyToClipboard, openUrlInBrowser, readClipboard } from './node/systemIntegration'
+import type { SdkAuthUI, WebAuthnAssertionProvider } from './types'
 
 /** A 2FA code duration offered at the "Enter 2FA Code or Duration" prompt. */
 type TwoFactorDurationOption = {
@@ -31,8 +27,7 @@ type CancellableQuestion = (query: string) => Promise<string | undefined>
 const TWO_FACTOR_DURATION_COMMAND = '2fa_duration='
 const SSO_TOKEN_MIN_LENGTH = 10
 
-export class ConsoleAuthUI implements AuthUI3 {
-    /** Cloud SSO shows a "Copy authentication token" button instead of redirecting back to a browser client. */
+export class ConsoleAuthUI implements SdkAuthUI {
     public readonly detachedSsoLogin = true
 
     private static readonly DEVICE_VERIFICATION = {
@@ -130,15 +125,6 @@ export class ConsoleAuthUI implements AuthUI3 {
         )
     }
 
-    private static async waitWithCancel(timeoutMs: number, cancel?: Promise<void>): Promise<void> {
-        const platform = getSdkPlatform()
-        if (!cancel) {
-            await platform.delay(timeoutMs)
-            return
-        }
-        await Promise.race([platform.delay(timeoutMs), cancel])
-    }
-
     private static async questionUnlessCancelled(
         rl: SdkReadline,
         query: string,
@@ -179,7 +165,7 @@ export class ConsoleAuthUI implements AuthUI3 {
                 await selected.validateCode(code)
             } else {
                 logger.info('Approval request sent. Waiting for approval on your other device...')
-                await ConsoleAuthUI.waitWithCancel(AuthDefaults.APPROVAL_TIMEOUT_MS)
+                await getSdkPlatform().delay(AuthDefaults.APPROVAL_TIMEOUT_MS)
             }
 
             return true
@@ -219,7 +205,7 @@ export class ConsoleAuthUI implements AuthUI3 {
                     if (ConsoleAuthUI.isSecurityKeyChannel(selected)) {
                         // Release stdin so the assertion provider can prompt for the security key PIN.
                         rl.close()
-                        if (await ConsoleAuthUI.verifySecurityKey(selected)) return true
+                        if (await this.verifySecurityKey(selected)) return true
                         rl = ConsoleAuthUI.createConsoleReadline()
                         continue
                     }
@@ -243,7 +229,7 @@ export class ConsoleAuthUI implements AuthUI3 {
             const name = ConsoleAuthUI.twoFactorChannelName(ch.channel.channelType)
             logger.info(`  ${i + 1}. ${name} ${ch.channel.channelName ?? ''} ${ch.channel.phoneNumber ?? ''}`)
         })
-        logger.info('  q. Quit authentication attempt and return to Commander prompt.')
+        logger.info('  q. Quit authentication attempt.')
     }
 
     /** Returns the zero-based index for a numeric menu selection, or `undefined` when it is out of range. */
@@ -253,9 +239,13 @@ export class ConsoleAuthUI implements AuthUI3 {
         return index >= 0 && index < itemCount ? index : undefined
     }
 
-    private static async verifySecurityKey(selected: TwoFactorChannelData): Promise<boolean> {
+    private async verifySecurityKey(selected: TwoFactorChannelData): Promise<boolean> {
         try {
-            await selected.sendSecurityKeyAssertion?.()
+            const { challenge } = selected.channel
+            if (!challenge) {
+                throw new KeeperSdkError('Security key challenge is missing', ResultCodes.UNSUPPORTED_2FA_CHANNEL)
+            }
+            await selected.sendCode(await this.getWebAuthnAssertion(challenge))
             logger.info('Verified Security Key.')
             return true
         } catch (e) {
@@ -431,13 +421,13 @@ export class ConsoleAuthUI implements AuthUI3 {
     private static printSsoMenu(): void {
         logger.info('\n--- SSO Authentication Required ---')
         logger.info('Navigate to SSO Login URL with your browser and complete authentication.')
-        logger.info('Copy a returned SSO Token into clipboard. Paste that token into Commander.')
+        logger.info('Copy a returned SSO Token into clipboard, then paste it here.')
         logger.info('NOTE: To copy SSO Token please click "Copy authentication token" button on "SSO Connect" page.\n')
         logger.info('  a. SSO User with a Master Password.')
         logger.info('  c. Copy SSO Login URL to clipboard.')
         logger.info('  o. Navigate to SSO Login URL with the default web browser.')
         logger.info('  p. Paste SSO Token from clipboard.')
-        logger.info('  q. Quit SSO authentication attempt and return to Commander prompt.')
+        logger.info('  q. Quit SSO authentication attempt.')
     }
 
     private static async copySsoLoginUrl(url: string): Promise<void> {
@@ -463,8 +453,7 @@ export class ConsoleAuthUI implements AuthUI3 {
     private static parseSsoResponse(token: string): unknown {
         if (!token.startsWith('{')) return token
         try {
-            const response: unknown = JSON.parse(token)
-            return response
+            return JSON.parse(token) as unknown
         } catch {
             logger.warn('Invalid SSO Token. Paste the complete token returned by SSO Connect.')
             return undefined

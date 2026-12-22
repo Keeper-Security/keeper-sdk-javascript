@@ -1,6 +1,7 @@
 import { createHash } from 'crypto'
-import { normal64Bytes, webSafe64FromBytes, type WebAuthnAssertionProvider } from '@keeper-security/keeperapi'
+import { normal64Bytes, webSafe64FromBytes } from '@keeper-security/keeperapi'
 import { isNonEmptyString, isNumber, isObject, logger } from '../../utils'
+import type { WebAuthnAssertionProvider } from '../types'
 import { CtapHidDevice } from './fido2/CtapHidDevice'
 import { Ctap2Client, CtapError, CtapStatus } from './fido2/Ctap2'
 import { WindowsWebAuthn } from './fido2/WindowsWebAuthn'
@@ -9,6 +10,7 @@ import type {
     Fido2AssertionProviderOptions,
     SecurityKeyAssertionRequest,
     SecurityKeyAssertionResult,
+    SecurityKeyPinProvider,
     UserVerificationRequirement,
 } from './fido2/types'
 
@@ -17,6 +19,14 @@ const USER_VERIFICATION_REQUIREMENTS: readonly UserVerificationRequirement[] = [
 
 function isUserVerificationRequirement(value: unknown): value is UserVerificationRequirement {
     return USER_VERIFICATION_REQUIREMENTS.some((requirement) => requirement === value)
+}
+
+function urlHostname(url: string): string | undefined {
+    try {
+        return new URL(url).hostname
+    } catch {
+        return undefined
+    }
 }
 
 /**
@@ -42,7 +52,7 @@ function parseAssertionRequest(requestJson: string): SecurityKeyAssertionRequest
         isObject(options.extensions) && isNonEmptyString(options.extensions.appid)
             ? options.extensions.appid
             : undefined
-    const rpId: string | undefined = isNonEmptyString(options.rpId) ? options.rpId : appId && new URL(appId).hostname
+    const rpId: string | undefined = isNonEmptyString(options.rpId) ? options.rpId : appId && urlHostname(appId)
     if (!rpId) throw new Error('Invalid security key request: rpId is missing')
 
     const allowCredentials: unknown[] = Array.isArray(options.allowCredentials) ? options.allowCredentials : []
@@ -104,7 +114,7 @@ async function promptSecurityKeyPin(): Promise<string> {
 async function resolvePin(
     client: Ctap2Client,
     userVerification: UserVerificationRequirement,
-    getPin: () => Promise<string>
+    getPin: SecurityKeyPinProvider
 ): Promise<string | undefined> {
     if (userVerification === 'required' && !client.info.clientPin) {
         throw new Error('Security key user verification (PIN) is not configured')
@@ -117,7 +127,7 @@ async function resolvePin(
 }
 
 /** Signs a WebAuthn request with a security key (Keeper Commander's `yubikey_authenticate`). */
-async function getSecurityKeyAssertion(requestJson: string, getPin: () => Promise<string>): Promise<string> {
+async function getSecurityKeyAssertion(requestJson: string, getPin: SecurityKeyPinProvider): Promise<string> {
     const request = parseAssertionRequest(requestJson)
     const clientDataJson = buildClientDataJson(request)
 
@@ -132,7 +142,7 @@ async function getSecurityKeyAssertion(requestJson: string, getPin: () => Promis
 async function getHidSecurityKeyAssertion(
     request: SecurityKeyAssertionRequest,
     clientDataJson: Buffer,
-    getPin: () => Promise<string>
+    getPin: SecurityKeyPinProvider
 ): Promise<SecurityKeyAssertionResult> {
     const clientDataHash = new Uint8Array(createHash('sha256').update(clientDataJson).digest())
 
@@ -184,6 +194,6 @@ async function getHidSecurityKeyAssertion(
  * PIN prompt, so `getPin` is not called there.
  */
 export function createFido2AssertionProvider(options?: Fido2AssertionProviderOptions): WebAuthnAssertionProvider {
-    const getPin: () => Promise<string> = options?.getPin || promptSecurityKeyPin
+    const getPin: SecurityKeyPinProvider = options?.getPin ?? promptSecurityKeyPin
     return (requestJson: string): Promise<string> => getSecurityKeyAssertion(requestJson, getPin)
 }

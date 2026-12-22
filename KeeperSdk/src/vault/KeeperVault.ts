@@ -10,18 +10,13 @@ import {
     Authentication,
     normal64Bytes,
     platform,
-    setLogger as setKeeperApiLogger,
 } from '@keeper-security/keeperapi'
-import type {
-    SyncResult,
-    SyncLogFormat,
-    VaultStorage,
-    SessionStorage,
-    AuthUI3,
-    WebAuthnAssertionProvider,
-} from '@keeper-security/keeperapi'
+import type { SyncResult, SyncLogFormat, VaultStorage, SessionStorage } from '@keeper-security/keeperapi'
 import { InMemoryStorage } from '../storage/InMemoryStorage'
 import { SessionManager } from '../auth/SessionManager'
+import { loginWithPasskey } from '../auth/passkeyLogin'
+import { withSdkSsoLogin } from '../auth/ssoLogin'
+import type { SdkAuthUI, WebAuthnAssertionProvider } from '../auth/types'
 import { setPersistentLogin, DEFAULT_PERSISTENT_LOGIN_TIMEOUT_MINUTES } from '../auth/PersistentLogin'
 import { getSdkPlatform } from '../platform'
 import { configureRequestRetry, type RequestRetryOptions } from '../platform/requestRetry'
@@ -273,10 +268,6 @@ import {
 } from '../utils'
 import type { ILogger } from '../utils'
 
-// keeperapi logs non-fatal push socket close reasons (e.g. "Invalid public key id") with this prefix
-// as errors straight to the console, which breaks into interactive login prompts.
-const PUSH_SOCKET_CLOSE_LOG_PREFIX = 'Incorrect internal error'
-
 enum VaultStatus {
     RecordNotFound = 'RECORD_NOT_FOUND',
     RecordKeyNotFound = 'RECORD_KEY_NOT_FOUND',
@@ -292,7 +283,7 @@ export type KeeperVaultConfig = {
     autoSync?: boolean
     storage?: InMemoryStorage
     sessionStorage?: SessionManager
-    authUI?: AuthUI3
+    authUI?: SdkAuthUI
     requestRetry?: RequestRetryOptions
 }
 
@@ -307,7 +298,7 @@ export class KeeperVault {
     private auth: Auth | null = null
     private readonly storage: InMemoryStorage
     private readonly sessionManager: SessionManager
-    private readonly authUI: AuthUI3
+    private readonly authUI: SdkAuthUI
     private readonly config: Required<Omit<KeeperVaultConfig, 'storage' | 'sessionStorage' | 'authUI' | 'requestRetry'>>
     private readonly log: ILogger
     private synced = false
@@ -408,26 +399,16 @@ export class KeeperVault {
                   }
                 : this.sessionManager
 
-        // Same as keeperapi's default console logger, except push socket close reasons go to debug.
-        setKeeperApiLogger({
-            debug: (...args) => console.log(...args),
-            info: (...args) => console.info(...args),
-            warn: (...args) => console.warn(...args),
-            error: (...args) =>
-                typeof args[0] === 'string' && args[0].startsWith(PUSH_SOCKET_CLOSE_LOG_PREFIX)
-                    ? this.log.debug(...args)
-                    : console.error(...args),
-        })
-
-        return new Auth({
+        const auth: Auth = new Auth({
             host,
             clientVersion: this.config.clientVersion,
             deviceConfig,
-            authUI3: this.config.useConsoleAuth ? this.authUI : undefined,
+            authUI3: this.config.useConsoleAuth ? withSdkSsoLogin(this.authUI, () => auth) : undefined,
             sessionStorage,
             onDeviceConfig: this.sessionManager.createOnDeviceConfig(host),
             useSessionResumption: options?.useSessionResumption,
         })
+        return auth
     }
 
     private getAuthOrThrow(): Auth {
@@ -464,6 +445,7 @@ export class KeeperVault {
         } catch (err) {
             if (!KeeperVault.isSsoMasterPasswordRequest(err)) throw err
 
+            this.auth.disconnect()
             this.auth = await this.createAuth({ useSessionResumption: false })
             await KeeperVault.startLogin(this.auth, username, password, Authentication.LoginType.ALTERNATE)
         }
@@ -505,10 +487,15 @@ export class KeeperVault {
 
     /** Logs in using a platform passkey or another WebAuthn authenticator. */
     public async loginWithPasskey(username: string, assertionProvider?: WebAuthnAssertionProvider): Promise<void> {
+        const getAssertion = assertionProvider ?? this.authUI.getWebAuthnAssertion?.bind(this.authUI)
+        if (!getAssertion) {
+            throw new KeeperSdkError('WebAuthn assertion provider is not configured', ResultCodes.PASSKEY_LOGIN_FAILED)
+        }
+
         this.auth = await this.createAuth({ useSessionResumption: false })
         this.sessionManager.setLastUsername(username)
 
-        await this.auth.loginWithPasskey(username, assertionProvider)
+        await loginWithPasskey(this.auth, username, getAssertion)
 
         this.synced = false
         this.log.info(`Logged in as ${username} (via passkey)`)

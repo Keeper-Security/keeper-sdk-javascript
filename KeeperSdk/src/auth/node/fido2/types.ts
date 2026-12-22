@@ -50,7 +50,10 @@ export type SecurityKeyAssertionRequest = {
     timeoutMs: number
 }
 
+/** Returns the security key PIN. */
+export type SecurityKeyPinProvider = () => Promise<string>
+
 export type Fido2AssertionProviderOptions = {
-    /** Returns the security key PIN. Defaults to a masked console prompt. */
-    getPin?: () => Promise<string>
+    /** Defaults to a masked console prompt. */
+    getPin?: SecurityKeyPinProvider
 }

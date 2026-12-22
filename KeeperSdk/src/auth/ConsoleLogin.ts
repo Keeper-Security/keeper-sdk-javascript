@@ -1,4 +1,3 @@
-import type { AuthUI3 } from '@keeper-security/keeperapi'
 import { KeeperVault } from '../vault/KeeperVault'
 import { getSdkPlatform } from '../platform'
 import type { SdkReadline } from '../platform'
@@ -15,6 +14,7 @@ import {
 import { ConsoleAuthUI } from './ConsoleAuthUI'
 import { createFido2AssertionProvider } from './node/Fido2AssertionProvider'
 import type { KeeperJsonConfig } from './config'
+import type { SdkAuthUI } from './types'
 
 const DEFAULT_REGION = 'US'
 const MASK_CHAR = '*'
@@ -247,7 +247,7 @@ async function promptMasterPassword(isAlternate: boolean, username?: string): Pr
 }
 
 /** Console auth UI whose prompts stay visible while the login output itself is suppressed. */
-function createConsoleLoginAuthUI(options: ConsoleLoginAuthUIOptions = {}): AuthUI3 {
+function createConsoleLoginAuthUI(options: ConsoleLoginAuthUIOptions = {}): SdkAuthUI {
     const ui = new ConsoleAuthUI(createFido2AssertionProvider())
     const wrap =
         <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
