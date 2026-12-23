@@ -1,13 +1,17 @@
 import { connectSdkPlatform } from './platform'
+import { installKeeperApiLogger } from './platform/keeperApiLogger'
 import { installRequestRetry } from './platform/requestRetry'
 import { nodeSdkPlatform } from './platform/node/platform'
 
 connectSdkPlatform(nodeSdkPlatform)
 installRequestRetry()
+installKeeperApiLogger()
 
 export * from './api'
 
 export { ConsoleAuthUI } from './auth/ConsoleAuthUI'
+export { createFido2AssertionProvider } from './auth/node/Fido2AssertionProvider'
+export type { Fido2AssertionProviderOptions } from './auth/node/fido2/types'
 export { UnavailableAuthUI } from './auth/UnavailableAuthUI'
 export { FileConfigLoader } from './auth/node/FileConfigLoader'
 export { SessionManager } from './auth/SessionManager'

@@ -132,6 +132,7 @@ export type {
 
 export { KeeperVault } from './vault/KeeperVault'
 export type { KeeperVaultConfig, VaultSummary } from './vault/KeeperVault'
+export type { SdkAuthUI, WebAuthnAssertionProvider } from './auth/types'
 
 export { buildWhoamiInfo, normalizeServerHost, resolveDataCenter } from './account/whoamiInfo'
 export type { WhoamiInfo, BuildWhoamiInfoInput } from './account/whoamiInfo'

@@ -11,9 +11,12 @@ import {
     normal64Bytes,
     platform,
 } from '@keeper-security/keeperapi'
-import type { SyncResult, SyncLogFormat, VaultStorage, SessionStorage, AuthUI3 } from '@keeper-security/keeperapi'
+import type { SyncResult, SyncLogFormat, VaultStorage, SessionStorage } from '@keeper-security/keeperapi'
 import { InMemoryStorage } from '../storage/InMemoryStorage'
 import { SessionManager } from '../auth/SessionManager'
+import { loginWithPasskey } from '../auth/passkeyLogin'
+import { withSdkSsoLogin } from '../auth/ssoLogin'
+import type { SdkAuthUI, WebAuthnAssertionProvider } from '../auth/types'
 import { setPersistentLogin, DEFAULT_PERSISTENT_LOGIN_TIMEOUT_MINUTES } from '../auth/PersistentLogin'
 import { getSdkPlatform } from '../platform'
 import { configureRequestRetry, type RequestRetryOptions } from '../platform/requestRetry'
@@ -280,7 +283,7 @@ export type KeeperVaultConfig = {
     autoSync?: boolean
     storage?: InMemoryStorage
     sessionStorage?: SessionManager
-    authUI?: AuthUI3
+    authUI?: SdkAuthUI
     requestRetry?: RequestRetryOptions
 }
 
@@ -295,7 +298,7 @@ export class KeeperVault {
     private auth: Auth | null = null
     private readonly storage: InMemoryStorage
     private readonly sessionManager: SessionManager
-    private readonly authUI: AuthUI3
+    private readonly authUI: SdkAuthUI
     private readonly config: Required<Omit<KeeperVaultConfig, 'storage' | 'sessionStorage' | 'authUI' | 'requestRetry'>>
     private readonly log: ILogger
     private synced = false
@@ -396,15 +399,16 @@ export class KeeperVault {
                   }
                 : this.sessionManager
 
-        return new Auth({
+        const auth: Auth = new Auth({
             host,
             clientVersion: this.config.clientVersion,
             deviceConfig,
-            authUI3: this.config.useConsoleAuth ? this.authUI : undefined,
+            authUI3: this.config.useConsoleAuth ? withSdkSsoLogin(this.authUI, () => auth) : undefined,
             sessionStorage,
             onDeviceConfig: this.sessionManager.createOnDeviceConfig(host),
             useSessionResumption: options?.useSessionResumption,
         })
+        return auth
     }
 
     private getAuthOrThrow(): Auth {
@@ -414,16 +418,37 @@ export class KeeperVault {
         return this.auth
     }
 
-    public async login(username: string, password: string): Promise<void> {
+    private static async startLogin(
+        auth: Auth,
+        username: string,
+        password: string | undefined,
+        loginType: Authentication.LoginType
+    ): Promise<void> {
+        await auth.loginV3({
+            username,
+            password,
+            loginType,
+            loginMethod: Authentication.LoginMethod.EXISTING_ACCOUNT,
+        })
+    }
+
+    private static isSsoMasterPasswordRequest(err: unknown): boolean {
+        return err instanceof KeeperSdkError && err.resultCode === ResultCodes.SSO_MASTER_PASSWORD_LOGIN
+    }
+
+    public async login(username: string, password?: string): Promise<void> {
         this.auth = await this.createAuth({ useSessionResumption: false })
         this.sessionManager.setLastUsername(username)
 
-        await this.auth.loginV3({
-            username,
-            password,
-            loginType: Authentication.LoginType.NORMAL,
-            loginMethod: Authentication.LoginMethod.EXISTING_ACCOUNT,
-        })
+        try {
+            await KeeperVault.startLogin(this.auth, username, password, Authentication.LoginType.NORMAL)
+        } catch (err) {
+            if (!KeeperVault.isSsoMasterPasswordRequest(err)) throw err
+
+            this.auth.disconnect()
+            this.auth = await this.createAuth({ useSessionResumption: false })
+            await KeeperVault.startLogin(this.auth, username, password, Authentication.LoginType.ALTERNATE)
+        }
 
         this.synced = false
         this.log.info(`Logged in as ${username}`)
@@ -458,6 +483,22 @@ export class KeeperVault {
 
         this.synced = false
         this.log.info(`Logged in as ${username} (via session token)`)
+    }
+
+    /** Logs in using a platform passkey or another WebAuthn authenticator. */
+    public async loginWithPasskey(username: string, assertionProvider?: WebAuthnAssertionProvider): Promise<void> {
+        const getAssertion = assertionProvider ?? this.authUI.getWebAuthnAssertion?.bind(this.authUI)
+        if (!getAssertion) {
+            throw new KeeperSdkError('WebAuthn assertion provider is not configured', ResultCodes.PASSKEY_LOGIN_FAILED)
+        }
+
+        this.auth = await this.createAuth({ useSessionResumption: false })
+        this.sessionManager.setLastUsername(username)
+
+        await loginWithPasskey(this.auth, username, getAssertion)
+
+        this.synced = false
+        this.log.info(`Logged in as ${username} (via passkey)`)
     }
 
     /**
