@@ -19,6 +19,7 @@ import { logger } from '../log'
 import { nodePlatform } from '../node/platform'
 import { connectPlatform, KeyWrapper, platform } from '../platform'
 import { Authentication } from '../proto'
+import { logoutV3Message } from '../restMessages'
 import { wrapPassword } from '../utils'
 
 function loginResponse(...salt: Authentication.ISalt[]) {
@@ -655,5 +656,49 @@ describe('account key import into the platform cache', () => {
         await expect(loginWithPassword()).resolves.toBeUndefined()
 
         expect(warn).toHaveBeenCalledTimes(1)
+    })
+})
+
+describe('offline Auth', () => {
+    let auth: Auth
+    let endpointExecuteRestAction: jest.SpyInstance
+    const onCommandFailure = jest.fn()
+
+    beforeEach(() => {
+        connectPlatform(browserPlatform)
+        auth = new Auth({
+            host: KeeperEnvironment.DEV,
+            deviceConfig: { deviceToken: new Uint8Array([1]) },
+            onCommandFailure,
+        })
+        endpointExecuteRestAction = jest.spyOn(auth._endpoint, 'executeRestAction').mockResolvedValue(undefined)
+    })
+
+    afterEach(() => {
+        jest.restoreAllMocks()
+        jest.clearAllMocks()
+    })
+
+    it('rejects with an offline error, reports it, and never reaches the endpoint', async () => {
+        auth.offline = true
+
+        const error = await auth.executeRestAction(logoutV3Message()).catch((e) => e)
+
+        expect(error).toMatchObject({ result_code: 'offline', path: 'vault/logout_v3' })
+        expect(onCommandFailure).toHaveBeenCalledWith(error)
+        expect(endpointExecuteRestAction).not.toHaveBeenCalled()
+    })
+
+    it('sends requests when not offline, even without a session token', async () => {
+        await auth.executeRestAction(logoutV3Message())
+
+        expect(endpointExecuteRestAction).toHaveBeenCalledTimes(1)
+        expect(onCommandFailure).not.toHaveBeenCalled()
+    })
+
+    it('can still log out locally', async () => {
+        auth.offline = true
+
+        await expect(auth.logout()).resolves.toBeUndefined()
     })
 })

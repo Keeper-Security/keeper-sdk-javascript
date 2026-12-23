@@ -178,6 +178,22 @@ export type KeyStorage = {
     getObject?<T>(key: string): Promise<T | undefined>
     saveObject?<T>(key: string, value: T): Promise<void>
 }
+
+/**
+ * No HTTP response arrived (no connection, DNS error, etc).
+ *
+ * Extends TypeError, which `fetch` normally throws for network issues,
+ * so this is backwards-compatible to any catchers expecting a TypeError.
+ */
+export class NetworkRequestError extends TypeError {
+    readonly code = 'network_error'
+
+    constructor(readonly originalError: unknown) {
+        super('Network request failed')
+        this.name = 'NetworkRequestError'
+    }
+}
+
 export function connectPlatform(p: Platform) {
     platform = p
 }

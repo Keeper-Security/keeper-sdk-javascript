@@ -42,6 +42,7 @@ export interface ClientConfiguration {
     host: KeeperHost
     locale?: string
     onCommandFailure?: (error: KeeperError) => void
+    onCommandSuccess?: (info: { path: string }) => void
     onDeviceConfig?: (deviceConfig: DeviceConfig, host: KeeperHost) => Promise<void> // event to store device config
     onDeviceToken?: (deviceToken: Uint8Array) => void // event to store device token
     onRegionChanged?: (newRegion: string) => Promise<void>

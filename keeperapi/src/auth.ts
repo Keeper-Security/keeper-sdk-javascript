@@ -191,6 +191,7 @@ export class Auth {
     enterpriseEccPublicKey?: Uint8Array
     private _accountUid?: Uint8Array
     private _sessionToken: string = ''
+    private _offline = false
     private _sessionTokenType?: Authentication.SessionTokenType
     private _username: string = ''
     private endpoint: KeeperEndpoint
@@ -245,6 +246,15 @@ export class Auth {
 
     set accountUid(accountUid: Uint8Array | undefined) {
         this._accountUid = accountUid
+    }
+
+    /** Requests fail with `offline` instead of being sent. */
+    get offline(): boolean {
+        return this._offline
+    }
+
+    set offline(offline: boolean) {
+        this._offline = offline
     }
 
     get clientVersion(): string {
@@ -1571,18 +1581,22 @@ export class Auth {
         message: RestOutMessage<TOut> | RestMessage<TIn, TOut>,
         options?: ExecuteRestOptions
     ): Promise<TOut> {
+        this.assertOnline(message.path)
         return this.endpoint.executeRest(message, this._sessionToken, options)
     }
 
     async executeRouterRest<TIn, TOut>(message: RestMessage<TIn, TOut> | RestOutMessage<TOut>): Promise<TOut> {
+        this.assertOnline(message.path)
         return this.endpoint.executeRouterRest(message, this._sessionToken)
     }
 
     async executeRouterRestAction<TIn>(message: RestInMessage<TIn>): Promise<void> {
+        this.assertOnline(message.path)
         return this.endpoint.executeRouterRest(message, this._sessionToken)
     }
 
     async executeRestCommand<Request, Response>(command: RestCommand<Request, Response>): Promise<Response> {
+        this.assertOnline(command.baseRequest.command)
         if (!command.baseRequest.username) {
             command.baseRequest.username = this._username
         }
@@ -1594,7 +1608,15 @@ export class Auth {
     }
 
     async executeRestAction<TIn, TOut>(message: RestInMessage<TIn> | RestActionMessage): Promise<void> {
+        this.assertOnline(message.path)
         return this.endpoint.executeRestAction(message, this._sessionToken)
+    }
+
+    private assertOnline(path: string) {
+        if (!this.offline) return
+        const error: KeeperError = { result_code: 'offline', message: 'Network request failed', path }
+        this.options.onCommandFailure?.(error)
+        throw error
     }
 
     async get(path: string) {
